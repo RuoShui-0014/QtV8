@@ -1,0 +1,10 @@
+/.agents/
+/.idea/
+/.venv/
+/.vscode/
+/.xmake/
+/build/
+/build-cmake/
+/build-xmake/
+/cmake-build/
+/cmake-build-*/

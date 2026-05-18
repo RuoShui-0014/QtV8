@@ -1,0 +1,33 @@
+{
+  "namespace": "qtv8",
+
+  "interface": {
+    "name": "DriverLoader",
+    "parent": null,
+    "tag": 12,
+    "max_subclass_tag": 13
+  },
+
+  "constructor": {
+    "name": "DriverLoader",
+    "length": 1,
+    "custom": true,
+    "args": ["v8::Object"]
+  },
+
+  "properties": [
+    {
+      "kind": "operation",
+      "name": "unload",
+      "length": 0,
+      "return": "void",
+      "dep": "kPrototype",
+      "custom": false,
+      "args": []
+    }
+  ],
+
+  "exposed_constructs": [],
+
+  "dependencies": []
+}

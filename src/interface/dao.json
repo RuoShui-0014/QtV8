@@ -1,0 +1,71 @@
+{
+  "namespace": "qtv8",
+
+  "interface": {
+    "name": "Dao",
+    "parent": null,
+    "tag": 14,
+    "max_subclass_tag": 15
+  },
+
+  "constructor": {
+    "name": "Dao",
+    "length": 0,
+    "custom": false,
+    "args": []
+  },
+
+  "properties": [
+    {
+      "kind": "attribute",
+      "name": "dao",
+      "writable": false,
+      "return": "Dao",
+      "dep": "kInstance",
+      "custom": false
+    },
+    {
+      "kind": "attribute",
+      "name": "event",
+      "writable": false,
+      "return": "Event",
+      "dep": "kInstance",
+      "custom": false
+    },
+    {
+      "kind": "operation",
+      "name": "atob",
+      "length": 1,
+      "return": "string",
+      "dep": "kInstance",
+      "custom": false,
+      "args": ["v8::String"]
+    },
+    {
+      "kind": "operation",
+      "name": "btoa",
+      "length": 1,
+      "return": "string",
+      "dep": "kInstance",
+      "custom": false,
+      "args": ["v8::String"]
+    },
+    {
+      "kind": "operation",
+      "name": "test",
+      "length": 4,
+      "return": "string",
+      "dep": "kInstance",
+      "custom": false,
+      "args": ["v8::String","v8::String","v8::String","v8::String"]
+    }
+  ],
+
+  "exposed_constructs": [
+    {"name": "Dao", "type": "Dao", "dep": "kInstance"},
+    {"name": "DriverLoader", "type": "DriverLoader", "dep": "kInstance"},
+    {"name": "Event", "type": "Event", "dep": "kInstance"}
+  ],
+
+  "dependencies": ["Event", "DriverLoader"]
+}

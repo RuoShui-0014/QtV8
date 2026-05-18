@@ -1,0 +1,23 @@
+{
+  "namespace": "qtv8",
+
+  "interface": {
+    "name": "Event",
+    "parent": null,
+    "tag": 10,
+    "max_subclass_tag": 11
+  },
+
+  "constructor": {
+    "name": "Event",
+    "length": 0,
+    "custom": false,
+    "args": []
+  },
+
+  "properties": [],
+
+  "exposed_constructs": [],
+
+  "dependencies": []
+}
