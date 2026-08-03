@@ -3,7 +3,7 @@
 #include "embedder/read_value.h"
 #include "embedder/v8_binding.h"
 
-namespace embedder {
+namespace embd {
 
 void FatalErrorCallback(const char* location, const char* message) {
   std::cerr << "========== V8 FATAL ERROR ==========" << std::endl;
@@ -50,4 +50,4 @@ void V8Initialize::InitializeIsolate(v8::Isolate* isolate) {
                                     isolate);
 }
 
-}  // namespace embedder
+}  // namespace embd

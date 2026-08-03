@@ -2,7 +2,7 @@
 
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 
 class DataDelegate final : public v8::ValueSerializer::Delegate {
  public:
@@ -64,4 +64,4 @@ class ExternalData {
   static void FreeBufferMemory(const std::pair<uint8_t*, size_t>& buffer);
 };
 
-}  // namespace embedder
+}  // namespace embd

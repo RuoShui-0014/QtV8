@@ -25,7 +25,7 @@ v8::Local<v8::Value> ContextHandle::RunCode(const char* code) {
 
   v8::Local<v8::Script> script;
   v8::Local<v8::Value> result;
-  const v8::Local source{embedder::V8String(isolate, code)};
+  const v8::Local source{embd::V8String(isolate, code)};
   if (!v8::Script::Compile(context, source, nullptr).ToLocal(&script)) {
     if (try_catch.HasCaught()) {
       result = try_catch.Exception();
@@ -57,10 +57,10 @@ void ContextHandle::SetContext(
   const v8::Local context{
       v8::Context::New(isolate_, nullptr, global_template, {})};
   v8::Context::Scope context_scope{context};
-  v8_per_context_data_ =
-      embedder::MakeCppgcObject<embedder::V8PerContextData>(isolate_, context);
-  default_context_ = embedder::ScopeHandle{isolate_, context};
-  Dao* window{embedder::MakeCppgcObject<Dao>(isolate_)};
+  // v8_per_context_data_ =
+  //     embd::MakeCppgcObject<embd::V8PerContextData>(isolate_, context);
+  default_context_ = embd::ScopeHandle{isolate_, context};
+  Dao* window{embd::MakeCppgcObject<Dao>(isolate_)};
   window->AssociateWithWrapper(isolate_, context->Global());
 }
 

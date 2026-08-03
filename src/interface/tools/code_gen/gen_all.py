@@ -6,7 +6,7 @@ Reads all *.json files in the interface directory and generates
 corresponding V8 binding C++ header and source files.
 
 Usage:
-    python tools/codegen/gen_all.py [--dry-run] [--output-dir <dir>]
+    python src/core/tools/code_gen/gen_all.py [--dry-run] [--output-dir <dir>]
 
 When --output-dir is specified, generated files are placed there
 and v8_ includes use bare filenames for build-directory resolution.
@@ -25,7 +25,7 @@ from gen_interface import InterfaceDef, generate_v8_header, generate_v8_cpp, to_
 
 def main():
     parser = argparse.ArgumentParser(
-        description="Batch generate V8 bridge code from all src/interface/*.json"
+        description="Batch generate V8 bridge code from all src/core/**.json"
     )
     parser.add_argument("--dry-run", action="store_true",
                         help="Print generated code without writing files")
@@ -54,7 +54,7 @@ def main():
             v8_include_prefix = ""
         else:
             out_dir = json_path.parent
-            v8_include_prefix = "src/interface/"
+            v8_include_prefix = "src/core/"
 
         header_code = generate_v8_header(defn, v8_include_prefix)
         cpp_code = generate_v8_cpp(defn, v8_include_prefix)

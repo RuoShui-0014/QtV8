@@ -3,7 +3,7 @@
 #include <cppgc/garbage-collected.h>
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 
 class V8PerContextData final
     : public cppgc::GarbageCollected<V8PerContextData> {
@@ -19,4 +19,4 @@ class V8PerContextData final
   void Trace(cppgc::Visitor* visitor) const;
 };
 
-}  // namespace embedder
+}  // namespace embd

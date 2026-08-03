@@ -2,7 +2,7 @@
 
 #include "embedder/v8_binding.h"
 
-namespace embedder {
+namespace embd {
 
 class ExceptionMessages {
  public:
@@ -52,4 +52,4 @@ class ErrorMsgs {
   }
 };
 
-}  // namespace embedder
+}  // namespace embd

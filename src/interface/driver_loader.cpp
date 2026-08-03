@@ -1,8 +1,9 @@
-#include "driver_loader.h"
+#include "interface/driver_loader.h"
 
 #include <winsvc.h>
 
-#include "src/base/check.h"
+#include "base/check.h"
+#include "embedder/script_wrappable.h"
 
 namespace qtv8 {
 
@@ -20,10 +21,23 @@ void ErrorInfo(const DWORD err) {
   LocalFree(lpMsgBuf);
 }
 
-DriverLoader::DriverLoader(const DriverServiceInfo& service_info)
+DriverLoader::DriverLoader()
     : success_{FALSE}, sc_manage_handle_{nullptr}, sc_service_handle_{nullptr} {
   DCODE({ std::cout << "DriverLoader::DriverLoader" << std::endl; });
+}
 
+DriverLoader::~DriverLoader() {
+  DCODE({ std::cout << "DriverLoader::~DriverLoader" << std::endl; });
+  Unload();
+}
+
+DriverLoader* DriverLoader::Create() {
+  return embd::MakeThreadCppgcObject<DriverLoader>();
+}
+
+void DriverLoader::Load(const std::string& driver_name,
+                        const std::string& driver_path) {
+  driver_name_ = driver_name;
   // 1.打开服务控制管理器
   sc_manage_handle_ = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
   if (!sc_manage_handle_) {
@@ -38,15 +52,15 @@ DriverLoader::DriverLoader(const DriverServiceInfo& service_info)
 
   // 2.尝试创建服务（如果已存在，会失败）
   sc_service_handle_ = CreateServiceA(
-      sc_manage_handle_, service_info.driver_name, service_info.display_name,
+      sc_manage_handle_, driver_name.c_str(), driver_name.c_str(),
       SERVICE_ALL_ACCESS, SERVICE_KERNEL_DRIVER, SERVICE_DEMAND_START,
-      SERVICE_ERROR_NORMAL, service_info.driver_path, nullptr, nullptr, nullptr,
+      SERVICE_ERROR_NORMAL, driver_path.c_str(), nullptr, nullptr, nullptr,
       nullptr, nullptr);
   if (!sc_service_handle_) {
     if (const DWORD err = GetLastError(); err == ERROR_SERVICE_EXISTS) {
       // 3.服务已存在，尝试打开它
-      sc_service_handle_ = OpenServiceA(
-          sc_manage_handle_, service_info.driver_name, SERVICE_ALL_ACCESS);
+      sc_service_handle_ = OpenServiceA(sc_manage_handle_, driver_name.c_str(),
+                                        SERVICE_ALL_ACCESS);
       if (!sc_service_handle_) {
         const DWORD err = GetLastError();
         DCODE({
@@ -85,11 +99,6 @@ DriverLoader::DriverLoader(const DriverServiceInfo& service_info)
   success_ = TRUE;
 }
 
-DriverLoader::~DriverLoader() {
-  DCODE({ std::cout << "DriverLoader::~DriverLoader" << std::endl; });
-  Unload();
-}
-
 void DriverLoader::Unload() {
   DCODE({ std::cout << "DriverLoader::Unload" << std::endl; });
   if (sc_service_handle_) {
@@ -107,7 +116,7 @@ void DriverLoader::Unload() {
 
 void DriverLoader::Trace(cppgc::Visitor* visitor) const {
   DCODE({ std::cout << "DriverLoader::Trace()" << std::endl; });
-  ScriptWrappable::Trace(visitor);
+  embd::ScriptWrappable::Trace(visitor);
 }
 
 }  // namespace qtv8

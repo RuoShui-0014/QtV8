@@ -3,7 +3,7 @@
 #include "base/check.h"
 #include "embedder/v8_binding.h"
 
-namespace embedder {
+namespace embd {
 
 v8::MaybeLocal<v8::Object> V8ObjectConstructor::NewInstance(
     v8::Isolate* isolate,
@@ -41,4 +41,4 @@ v8::Local<v8::Function> V8ObjectConstructor::CreateInterfaceObject(
   return {};
 }
 
-}  // namespace embedder
+}  // namespace embd

@@ -1,9 +1,15 @@
-#include "src/embedder/generated_code_helper.h"
+#include "embedder/generated_code_helper.h"
 
-#include "src/base/check.h"
-#include "src/embedder/v8_binding.h"
+#include "base/check.h"
+#include "embedder/v8_binding.h"
+#include "embedder/v8_throw_exception.h"
 
-namespace embedder {
+namespace embd {
+
+void IllegalConstructCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
+  embd::V8ThrowException::ThrowTypeError(info.GetIsolate(),
+                                         "Illegal constructor");
+}
 
 void SetupIDLInterfaceTemplate(v8::Isolate* isolate,
                                const v8::Local<v8::Template> interface_template,
@@ -137,7 +143,7 @@ void InstallOperations(v8::Isolate* isolate,
   for (const auto& [name, length, callback, propertyAttribute, dep,
                     sideEffectType] : operations) {
     const v8::Local function_template{v8::FunctionTemplate::New(
-        isolate, callback, v8::Local<v8::Value>{}, signature, length,
+        isolate, callback, {}, signature, length,
         v8::ConstructorBehavior::kThrow, sideEffectType)};
     function_template->SetClassName(V8AtomicString(isolate, name));
     if (dep & (1 << 0)) {
@@ -168,8 +174,9 @@ void SetupIDLInterfaceTemplate(
   if (!parent_interface_template.IsEmpty()) {
     interface_template->Inherit(parent_interface_template);
   }
-  // interface_template->ReadOnlyPrototype();
+  interface_template->ReadOnlyPrototype();
   interface_template->SetClassName(class_string);
+  interface_template->SetCallHandler(IllegalConstructCallback);
 
   prototype_template->Set(
       v8::Symbol::GetToStringTag(isolate), class_string,
@@ -253,4 +260,4 @@ void SetupIDLSyncIteratorTemplate(
   instance_template->SetInternalFieldCount(kV8DefaultWrapperInternalFieldCount);
 }
 
-}  // namespace embedder
+}  // namespace embd

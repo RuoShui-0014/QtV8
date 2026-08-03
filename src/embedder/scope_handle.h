@@ -2,7 +2,7 @@
 
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 
 template <typename T>
   requires(std::is_base_of_v<v8::Data, T>)
@@ -98,4 +98,4 @@ class ScopeHandle<v8::Context> {
   v8::Global<v8::Context> handle_;
 };
 
-}  // namespace embedder
+}  // namespace embd

@@ -3,7 +3,7 @@
 #include <cppgc/persistent.h>
 #include <v8.h>
 
-#include "src/embedder/scope_handle.h"
+#include "embedder/scope_handle.h"
 
 namespace embedder {
 class V8PerContextData;
@@ -29,8 +29,8 @@ class ContextHandle {
  private:
   v8::Isolate* isolate_{nullptr};
   std::shared_ptr<IsolateHandle> isolate_handle_;
-  embedder::ScopeHandle<v8::Context> default_context_;
-  cppgc::Persistent<embedder::V8PerContextData> v8_per_context_data_;
+  embd::ScopeHandle<v8::Context> default_context_;
+  // cppgc::Persistent<embd::V8PerContextData> v8_per_context_data_;
 };
 
 }  // namespace qtv8

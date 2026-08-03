@@ -2,7 +2,7 @@
 
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 class V8PerIsolateData;
 }
 
@@ -41,7 +41,7 @@ class IsolateHandle : public std::enable_shared_from_this<IsolateHandle> {
   std::shared_ptr<v8::ArrayBuffer::Allocator> array_buffer_;
   std::unique_ptr<v8::Isolate::CreateParams> create_params_;
   std::unique_ptr<Scope> isolate_scope_;
-  std::unique_ptr<embedder::V8PerIsolateData> per_isolate_data_;
+  std::unique_ptr<embd::V8PerIsolateData> per_isolate_data_;
   std::unique_ptr<ContextHandle> default_context_handle_;
 };
 }  // namespace qtv8

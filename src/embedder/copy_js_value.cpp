@@ -1,6 +1,6 @@
 #include "embedder/copy_js_value.h"
 
-namespace embedder {
+namespace embd {
 
 CopyJsValue::CopyJsValue(v8::Isolate* isolate,
                          const v8::Local<v8::Context> context,
@@ -106,4 +106,4 @@ void ExternalData::FreeBufferMemory(const std::pair<uint8_t*, size_t>& buffer) {
   data_delegate.FreeBufferMemory(buffer.first);
 }
 
-}  // namespace embedder
+}  // namespace embd

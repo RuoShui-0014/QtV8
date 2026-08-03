@@ -5,7 +5,7 @@
 #include "base/result.h"
 #include "embedder/v8_binding.h"
 
-namespace embedder {
+namespace embd {
 
 template <typename T>
   requires(std::is_base_of_v<v8::Value, T>)
@@ -253,4 +253,4 @@ auto ReadValue(v8::Isolate* isolate,
   return ReadValue<T, default_value>(isolate, context, target, property);
 }
 
-}  // namespace embedder
+}  // namespace embd

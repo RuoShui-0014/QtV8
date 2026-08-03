@@ -4,7 +4,7 @@
 #include "embedder/v8_object_constructor.h"
 #include "embedder/v8_per_isolate_data.h"
 
-namespace embedder {
+namespace embd {
 
 v8::Local<v8::Template> WrapperTypeInfo::GetV8ClassTemplate(
     v8::Isolate* isolate) const {
@@ -44,4 +44,4 @@ v8::Local<v8::Template> WrapperTypeInfo::GetV8ClassTemplate(
   return v8_template;
 }
 
-}  // namespace embedder
+}  // namespace embd

@@ -3,7 +3,7 @@
 #include "base/check.h"
 #include "embedder/wrapper_type_info.h"
 
-namespace embedder {
+namespace embd {
 
 ScriptWrappable::ScriptWrappable() = default;
 ScriptWrappable::~ScriptWrappable() = default;
@@ -82,4 +82,4 @@ void ScriptWrappable::Trace(cppgc::Visitor* visitor) const {
   visitor->Trace(memory_);
 }
 
-}  // namespace embedder
+}  // namespace embd

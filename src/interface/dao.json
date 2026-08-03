@@ -5,67 +5,24 @@
     "name": "Dao",
     "parent": null,
     "tag": 14,
-    "max_subclass_tag": 15
+    "max_subclass_tag": 15,
+    "flags": []
   },
 
-  "constructor": {
-    "name": "Dao",
-    "length": 0,
-    "custom": false,
-    "args": []
-  },
+  "constructor": { "args": [], "flags": [ "Illegal" ] },
 
-  "properties": [
-    {
-      "kind": "attribute",
-      "name": "dao",
-      "writable": false,
-      "return": "Dao",
-      "dep": "kInstance",
-      "custom": false
-    },
-    {
-      "kind": "attribute",
-      "name": "event",
-      "writable": false,
-      "return": "Event",
-      "dep": "kInstance",
-      "custom": false
-    },
-    {
-      "kind": "operation",
-      "name": "atob",
-      "length": 1,
-      "return": "string",
-      "dep": "kInstance",
-      "custom": false,
-      "args": ["v8::String"]
-    },
-    {
-      "kind": "operation",
-      "name": "btoa",
-      "length": 1,
-      "return": "string",
-      "dep": "kInstance",
-      "custom": false,
-      "args": ["v8::String"]
-    },
-    {
-      "kind": "operation",
-      "name": "test",
-      "length": 4,
-      "return": "string",
-      "dep": "kInstance",
-      "custom": false,
-      "args": ["v8::String","v8::String","v8::String","v8::String"]
-    }
+  "attributes": [
+    { "name": "dao", "writable": false, "args": [], "return": "Dao", "flags": ["kInstance"] }
+  ],
+
+  "operations": [
+    { "name": "atob", "args": [ "string" ], "return": "string", "flags": [ "kInstance" ] },
+    { "name": "btoa", "args": [ "string" ], "return": "string", "flags": [ "kInstance" ] }
   ],
 
   "exposed_constructs": [
-    {"name": "Dao", "type": "Dao", "dep": "kInstance"},
-    {"name": "DriverLoader", "type": "DriverLoader", "dep": "kInstance"},
-    {"name": "Event", "type": "Event", "dep": "kInstance"}
-  ],
-
-  "dependencies": ["Event", "DriverLoader"]
+    {"name": "Dao", "type": "Dao", "flags": [ "kInstance" ]},
+    {"name": "DriverLoader", "type": "DriverLoader", "flags": [ "kInstance" ]},
+    {"name": "Event", "type": "Event", "flags": [ "kInstance" ]}
+  ]
 }

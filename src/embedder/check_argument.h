@@ -2,20 +2,24 @@
 
 #include <v8.h>
 
+#include <cstdint>
 #include <format>
+#include <type_traits>
 #include <utility>
 
 #include "embedder/exception_messages.h"
+#include "embedder/script_wrappable.h"
+#include "embedder/v8_throw_exception.h"
 
-namespace embedder {
+namespace embd {
 
 template <typename T>
 struct ArgItem;
 
-template <typename T>
+template <typename V8T>
 struct ArgItem {
-  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value> value) {
-    return value->IsObject() && T::ToWrappable(isolate, value);
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsObject() && V8T::ToWrappable(isolate, value);
   }
   static std::string Error(size_t i) {
     return std::format("Arg{} must be an object and binding script wrappable.",
@@ -24,7 +28,7 @@ struct ArgItem {
 };
 template <>
 struct ArgItem<v8::Value> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsValue();
   }
   static std::string Error(size_t i) {
@@ -33,7 +37,7 @@ struct ArgItem<v8::Value> {
 };
 template <>
 struct ArgItem<v8::Object> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsObject();
   }
   static std::string Error(size_t i) {
@@ -42,7 +46,7 @@ struct ArgItem<v8::Object> {
 };
 template <>
 struct ArgItem<v8::Function> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsObject();
   }
   static std::string Error(size_t i) {
@@ -51,16 +55,17 @@ struct ArgItem<v8::Function> {
 };
 template <>
 struct ArgItem<v8::Array> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsArray();
   }
   static std::string Error(size_t i) {
     return std::format("Arg{} must be array.", i);
   }
 };
+
 template <>
 struct ArgItem<v8::String> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsString();
   }
   static std::string Error(size_t i) {
@@ -68,26 +73,38 @@ struct ArgItem<v8::String> {
   }
 };
 template <>
+struct ArgItem<embd::String> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsString();
+  }
+  static embd::String Error(size_t i) {
+    return std::format("Arg{} must be string.", i);
+  }
+};
+
+template <>
 struct ArgItem<v8::Name> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsName();
   }
   static std::string Error(size_t i) {
     return std::format("Arg{} must be string or symbol.", i);
   }
 };
+
 template <>
 struct ArgItem<v8::Symbol> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsName();
   }
   static std::string Error(size_t i) {
     return std::format("Arg{} must be symbol.", i);
   }
 };
+
 template <>
 struct ArgItem<v8::Boolean> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsBoolean();
   }
   static std::string Error(size_t i) {
@@ -95,8 +112,18 @@ struct ArgItem<v8::Boolean> {
   }
 };
 template <>
+struct ArgItem<bool> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsBoolean();
+  }
+  static std::string Error(size_t i) {
+    return std::format("Arg{} must be boolean.", i);
+  }
+};
+
+template <>
 struct ArgItem<v8::Number> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsNumber();
   }
   static std::string Error(size_t i) {
@@ -104,8 +131,18 @@ struct ArgItem<v8::Number> {
   }
 };
 template <>
+struct ArgItem<double> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsNumber();
+  }
+  static std::string Error(size_t i) {
+    return std::format("Arg{} must be number.", i);
+  }
+};
+
+template <>
 struct ArgItem<v8::Int32> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsInt32();
   }
   static std::string Error(size_t i) {
@@ -113,8 +150,37 @@ struct ArgItem<v8::Int32> {
   }
 };
 template <>
+struct ArgItem<int32_t> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsInt32();
+  }
+  static std::string Error(size_t i) {
+    return std::format("Arg{} must be int32 number.", i);
+  }
+};
+
+template <>
+struct ArgItem<v8::Uint32> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsUint32();
+  }
+  static std::string Error(size_t i) {
+    return std::format("Arg{} must be uint32 number.", i);
+  }
+};
+template <>
+struct ArgItem<uint32_t> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return value->IsUint32();
+  }
+  static std::string Error(size_t i) {
+    return std::format("Arg{} must be uint32 number.", i);
+  }
+};
+
+template <>
 struct ArgItem<v8::BigInt> {
-  static bool Check(const v8::Local<v8::Value> value) {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
     return value->IsBigInt();
   }
   static std::string Error(size_t i) {
@@ -126,11 +192,12 @@ template <size_t I, typename Item>
 bool CheckRequireArg(const v8::FunctionCallbackInfo<v8::Value>& info) {
   v8::Isolate* isolate{info.GetIsolate()};
   if (info.Length() <= static_cast<int>(I)) [[unlikely]] {
-    ErrorMsgs::CustomError(isolate, "Missing required argument.");
+    embd::V8ThrowException::ThrowTypeError(isolate,
+                                           "Missing required argument.");
     return false;
   }
-  if (!Item::Check(info[I])) [[unlikely]] {
-    ErrorMsgs::CustomError(isolate, Item::Error(I).data());
+  if (!Item::Check(isolate, info[I])) [[unlikely]] {
+    embd::V8ThrowException::ThrowTypeError(isolate, Item::Error(I).data());
     return false;
   }
   return true;
@@ -167,4 +234,4 @@ bool CheckOptionArgs(const v8::FunctionCallbackInfo<v8::Value>& info) {
                                        std::index_sequence_for<Items...>{});
 }
 
-}  // namespace embedder
+}  // namespace embd

@@ -2,7 +2,7 @@
 
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 
 struct WrapperTypeInfo;
 
@@ -30,4 +30,4 @@ class V8ObjectConstructor {
       CreationMode);
 };
 
-}  // namespace embedder
+}  // namespace embd

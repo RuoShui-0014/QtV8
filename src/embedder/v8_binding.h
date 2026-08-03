@@ -2,9 +2,11 @@
 
 #include <v8.h>
 
+#include "embedder/type_custom.h"
 #include "embedder/wrapper_type_info.h"
+#include "v8-isolate.h"
 
-namespace embedder {
+namespace embd {
 
 inline v8::Local<v8::String> V8String(
     const char* string,
@@ -28,6 +30,14 @@ inline v8::Local<v8::String> V8String(
              isolate, reinterpret_cast<const uint8_t*>(string), type)
       .ToLocalChecked();
 }
+inline v8::Local<v8::String> V8String(
+    v8::Isolate* isolate,
+    const embd::String& string,
+    const v8::NewStringType type = v8::NewStringType::kNormal) {
+  return v8::String::NewFromOneByte(
+             isolate, reinterpret_cast<const uint8_t*>(string.data()), type)
+      .ToLocalChecked();
+}
 
 inline v8::Local<v8::String> V8AtomicString(v8::Isolate* isolate,
                                             const char* string) {
@@ -38,6 +48,34 @@ inline v8::Local<v8::String> V8AtomicString(v8::Isolate* isolate,
              isolate, reinterpret_cast<const uint8_t*>(string),
              v8::NewStringType::kInternalized, static_cast<int>(strlen(string)))
       .ToLocalChecked();
+}
+
+class StringResource8 : public v8::String::ExternalOneByteStringResource {
+  v8::Isolate* isolate_{};
+  embd::String string_;
+
+ public:
+  explicit StringResource8(v8::Isolate* isolate, embd::String string)
+      : isolate_{isolate}, string_{string} {}
+  ~StringResource8() override = default;
+
+  const char* data() const override { return string_.data(); }
+
+  size_t length() const override { return string_.length(); }
+};
+
+inline v8::Local<v8::String> MakeExternalString(v8::Isolate* isolate,
+                                                embd::String string) {
+  StringResource8* string_resource{
+      new StringResource8(isolate, std::move(string))};
+  v8::Local<v8::String> new_string;
+  if (!v8::String::NewExternalOneByte(isolate, string_resource)
+           .ToLocal(&new_string)) {
+    string_resource->Unaccount(isolate);
+    delete string_resource;
+    return v8::String::Empty(isolate);
+  }
+  return new_string;
 }
 
 template <typename T>
@@ -107,4 +145,4 @@ bool IsInstance(v8::Isolate* isolate, const v8::Local<v8::Value> target) {
   return handle_template->HasInstance(target);
 }
 
-}  // namespace embedder
+}  // namespace embd

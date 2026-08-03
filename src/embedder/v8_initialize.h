@@ -2,7 +2,7 @@
 
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 
 class V8Initialize {
  public:
@@ -16,4 +16,4 @@ class V8Initialize {
   static void InitializeIsolate(v8::Isolate* isolate);
 };
 
-}  // namespace embedder
+}  // namespace embd

@@ -6,19 +6,19 @@
 #include <v8-traced-handle.h>
 #include <v8.h>
 
-#define DEFINE_WRAPPERTYPEINFO()                                         \
- public:                                                                 \
-  const embedder::WrapperTypeInfo* GetWrapperTypeInfo() const override { \
-    return &wrapper_type_info_;                                          \
-  }                                                                      \
-  static const embedder::WrapperTypeInfo* GetStaticWrapperTypeInfo() {   \
-    return &wrapper_type_info_;                                          \
-  }                                                                      \
-                                                                         \
- private:                                                                \
-  static const embedder::WrapperTypeInfo& wrapper_type_info_;
+#define DEFINE_WRAPPERTYPEINFO()                                     \
+ public:                                                             \
+  const embd::WrapperTypeInfo* GetWrapperTypeInfo() const override { \
+    return &wrapper_type_info_;                                      \
+  }                                                                  \
+  static const embd::WrapperTypeInfo* GetStaticWrapperTypeInfo() {   \
+    return &wrapper_type_info_;                                      \
+  }                                                                  \
+                                                                     \
+ private:                                                            \
+  static const embd::WrapperTypeInfo& wrapper_type_info_;
 
-namespace embedder {
+namespace embd {
 
 struct WrapperTypeInfo;
 
@@ -69,6 +69,13 @@ class ScriptWrappable : public cppgc::GarbageCollected<ScriptWrappable> {
   v8::TracedReference<v8::Object> memory_;
 };
 
+template <typename T, typename... Args>
+T* MakeThreadCppgcObject(Args&&... args) {
+  return cppgc::MakeGarbageCollected<T>(
+      v8::Isolate::GetCurrent()->GetCppHeap()->GetAllocationHandle(),
+      std::forward<Args>(args)...);
+}
+
 /**
  * new object in v8 cppgc pool
  */
@@ -79,4 +86,4 @@ T* MakeCppgcObject(v8::Isolate* isolate, Args&&... args) {
       std::forward<Args>(args)...);
 }
 
-}  // namespace embedder
+}  // namespace embd

@@ -1,23 +1,21 @@
 {
   "namespace": "qtv8",
-
+  
   "interface": {
     "name": "Event",
     "parent": null,
     "tag": 10,
-    "max_subclass_tag": 11
+    "max_subclass_tag": 11,
+    "flags": []
   },
 
-  "constructor": {
-    "name": "Event",
-    "length": 0,
-    "custom": false,
-    "args": []
-  },
+  "constructor": { "args": [], "flags": [] },
 
-  "properties": [],
+  "attributes": [
+    { "name": "isTrusted", "writable": false, "args": [], "return": "boolean", "flags": [ "kInstance" ] }
+  ],
 
-  "exposed_constructs": [],
+  "operations": [],
 
-  "dependencies": []
+  "exposed_constructs": []
 }

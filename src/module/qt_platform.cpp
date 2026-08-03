@@ -22,8 +22,8 @@ int QtV8Platform::NumberOfWorkerThreads() {
 std::shared_ptr<v8::TaskRunner> QtV8Platform::GetForegroundTaskRunner(
     v8::Isolate* isolate,
     v8::TaskPriority priority) {
-  const embedder::V8PerIsolateData* v8_per_isolate_data{
-      embedder::V8PerIsolateData::From(isolate)};
+  const embd::V8PerIsolateData* v8_per_isolate_data{
+      embd::V8PerIsolateData::From(isolate)};
   return v8_per_isolate_data->GetTaskRunner();
 }
 
@@ -44,8 +44,8 @@ void QtV8Platform::PostDelayedTaskOnWorkerThreadImpl(
 }
 
 bool QtV8Platform::IdleTasksEnabled(v8::Isolate* isolate) {
-  const embedder::V8PerIsolateData* v8_per_isolate_data{
-      embedder::V8PerIsolateData::From(isolate)};
+  const embd::V8PerIsolateData* v8_per_isolate_data{
+      embd::V8PerIsolateData::From(isolate)};
   return v8_per_isolate_data->GetTaskRunner()->IdleTasksEnabled();
 }
 

@@ -2,9 +2,9 @@
 
 #include <v8.h>
 
-#include "absl/container/flat_hash_map.h"
+#include "absl/container/node_hash_map.h"
 
-namespace embedder {
+namespace embd {
 
 class WrapperTypeInfo;
 
@@ -14,9 +14,9 @@ enum IsolateDataIndex : uint32_t {
 
 class V8PerIsolateData final {
   using V8TemplateMap =
-      absl::flat_hash_map<const void*, v8::Eternal<v8::Template>>;
+      absl::node_hash_map<const void*, v8::Eternal<v8::Template>>;
 
-  v8::Isolate* isolate_{nullptr};
+  v8::Isolate* isolate_{};
   std::shared_ptr<v8::TaskRunner> task_runner_;
   V8TemplateMap template_map_;
 
@@ -37,4 +37,4 @@ class V8PerIsolateData final {
                    v8::Local<v8::Value> target);
 };
 
-}  // namespace embedder
+}  // namespace embd

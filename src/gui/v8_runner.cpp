@@ -17,7 +17,6 @@
 #include "src/module/qt_task_runner.h"
 #include "v8_dao.h"
 
-
 static uint32_t index = 1;
 
 namespace qtv8 {
@@ -36,8 +35,8 @@ void ScriptTask::Run() {
   v8::TryCatch try_catch{isolate_};
 
   const QByteArray utf8_data{source_.toUtf8()};
-  const v8::Local source{embedder::V8String(isolate_, utf8_data.constData())};
-  auto script_origin{v8::ScriptOrigin{embedder::V8String(
+  const v8::Local source{embd::V8String(isolate_, utf8_data.constData())};
+  auto script_origin{v8::ScriptOrigin{embd::V8String(
       isolate_,
       (QString("QtV8_") + QString::number(index++) + ".js").toUtf8())}};
   v8::Local<v8::Value> result;
@@ -185,7 +184,7 @@ QtV8GUI* V8Runner::GetUI() const {
 }
 
 void V8Runner::SlotDebug() {
-  inspector_agent_ = std::make_unique<InspectorAgent>(this, 10001);
+  inspector_agent_ = std::make_unique<InspectorAgent>(this, 10000);
 }
 
 void V8Runner::SlotRunCode(const QString& code) {

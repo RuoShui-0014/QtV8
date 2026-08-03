@@ -5,14 +5,14 @@
 #include <string>
 #include <string_view>
 
-#include "src/embedder/script_wrappable.h"
-#include "src/embedder/wrapper_type_info.h"
+#include "embedder/script_wrappable.h"
+#include "embedder/wrapper_type_info.h"
 
 namespace qtv8 {
 
 class Event;
 
-class Dao final : public embedder::ScriptWrappable {
+class Dao final : public embd::ScriptWrappable {
   DEFINE_WRAPPERTYPEINFO();
 
  public:
@@ -22,13 +22,16 @@ class Dao final : public embedder::ScriptWrappable {
   Dao* GetDao() { return this; }
   Event* GetEvent();
 
-  std::string Test(std::string, std::string, std::string, std::string) {
+  std::string Test(const std::string&,
+                   const std::string&,
+                   const std::string&,
+                   const std::string&) {
     return "";
   }
 
   // atob: base64 decode, btoa: base64 encode
-  std::string Atob(std::string_view src) const;
-  std::string Btoa(std::string_view src) const;
+  std::string Atob(const std::string& src) const;
+  std::string Btoa(const std::string& src) const;
 
   void Trace(cppgc::Visitor* visitor) const override;
 

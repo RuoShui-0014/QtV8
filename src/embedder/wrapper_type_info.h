@@ -3,21 +3,32 @@
 #include <v8-cppgc.h>
 #include <v8.h>
 
-namespace embedder {
+namespace embd {
 
 class ScriptWrappable;
 
-using InstallInterfaceTemplateFuncType =
-    void (*)(v8::Isolate* isolate, v8::Local<v8::Template> interface_template);
+using InstallInterfaceTemplateFuncType = void (*)(v8::Isolate*,
+                                                  v8::Local<v8::Template>);
+using InstallContextDependentPropertiesFuncType =
+    void (*)(v8::Isolate*,
+             v8::Local<v8::Context>,
+             v8::Local<v8::Object>,
+             v8::Local<v8::Object>,
+             v8::Local<v8::Object>,
+             v8::Local<v8::Template>);
 
-static constexpr uint16_t kDefaultCppGCEmbedderID = 0x90de;
 static constexpr int kV8DOMWrapperTypeIndex = 0;
 static constexpr int kV8DOMWrapperObjectIndex = 1;
 static constexpr int kV8DefaultWrapperInternalFieldCount = 2;
 static constexpr int kV8PrototypeInternalFieldcount = 1;
 
+enum ContextEmbedderDataFields {
+  kDebugIdIndex = v8::Context::kDebugIdIndex,
+  kPerContextDataStartIndex,
+};
+
 enum CppGCEmbedder : uint16_t {
-  kEmbedderBlink = kDefaultCppGCEmbedderID,
+  kCppGCEmbedderID = 1,
 };
 
 struct WrapperTypeInfo final {
@@ -59,6 +70,8 @@ struct WrapperTypeInfo final {
   // See also static_assert() in .cpp file.
   uint16_t cpp_gc_embedder;
   InstallInterfaceTemplateFuncType install_interface_template_func;
+  InstallContextDependentPropertiesFuncType
+      install_context_dependent_props_func;
   // bindings::V8InterfaceBridgeBase::InstallContextDependentPropertiesFuncType
   //     install_context_dependent_props_func;
   const char* interface_name;
@@ -119,4 +132,4 @@ inline const WrapperTypeInfo* ToWrapperTypeInfo(v8::Local<v8::Object> wrapper) {
   return GetInternalField<WrapperTypeInfo, kV8DOMWrapperTypeIndex>(wrapper);
 }
 
-}  // namespace embedder
+}  // namespace embd

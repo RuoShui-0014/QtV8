@@ -4,9 +4,9 @@
 
 #include "embedder/script_wrappable.h"
 #include "embedder/v8_per_isolate_data.h"
-#include "wrapper_type_info.h"
+#include "embedder/wrapper_type_info.h"
 
-namespace embedder {
+namespace embd {
 
 template <class V8T, class T>
 class V8InterfaceBridge {
@@ -17,7 +17,8 @@ class V8InterfaceBridge {
                : nullptr;
   }
 
-  static T* ToWrappableUnsafe(v8::Isolate* isolate, v8::Local<v8::Object> value) {
+  static T* ToWrappableUnsafe(v8::Isolate* isolate,
+                              v8::Local<v8::Object> value) {
     return static_cast<T*>(
         v8::Object::Unwrap<ScriptWrappable>(isolate, value, V8T::kTagRange));
   }
@@ -42,4 +43,4 @@ class V8InterfaceBridge {
   }
 };
 
-}  // namespace embedder
+}  // namespace embd

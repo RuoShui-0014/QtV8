@@ -3,7 +3,7 @@
 #include "base/check.h"
 #include "embedder/wrapper_type_info.h"
 
-namespace embedder {
+namespace embd {
 
 V8PerIsolateData::V8PerIsolateData(
     v8::Isolate* isolate,
@@ -44,4 +44,4 @@ bool V8PerIsolateData::HasInstance(const WrapperTypeInfo* wrapper_type_info,
   return interface_template.As<v8::FunctionTemplate>()->HasInstance(target);
 }
 
-}  // namespace embedder
+}  // namespace embd

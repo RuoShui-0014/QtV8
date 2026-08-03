@@ -1,7 +1,7 @@
 #include "interface/event.h"
 
-#include "src/base/check.h"
-
+#include "base/check.h"
+#include "embedder/script_wrappable.h"
 #ifdef DEBUG
 #include <iostream>
 #endif
@@ -17,9 +17,13 @@ Event::~Event() {
   DCODE({ std::cout << "Event::~Event\n"; });
 }
 
+Event* Event::Create() {
+  return embd::MakeThreadCppgcObject<Event>();
+}
+
 void Event::Trace(cppgc::Visitor* visitor) const {
   DCODE({ std::cout << "Event::Trace\n"; });
-  ScriptWrappable::Trace(visitor);
+  embd::ScriptWrappable::Trace(visitor);
 }
 
 }  // namespace qtv8

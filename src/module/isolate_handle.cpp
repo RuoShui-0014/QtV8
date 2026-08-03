@@ -27,10 +27,10 @@ IsolateHandle::IsolateHandle(V8Runner* v8_runner) {
   // V8 14.x removed embedder_wrapper_type_index/embedder_wrapper_object_index
 
   isolate_ = v8::Isolate::Allocate();
-  per_isolate_data_ = std::make_unique<embedder::V8PerIsolateData>(
+  per_isolate_data_ = std::make_unique<embd::V8PerIsolateData>(
       isolate_, std::make_shared<QtV8TaskRunner>(isolate_, v8_runner));
   v8::Isolate::Initialize(isolate_, *create_params_);
-  embedder::V8Initialize::InitializeIsolate(isolate_);
+  embd::V8Initialize::InitializeIsolate(isolate_);
   isolate_scope_ = std::make_unique<Scope>(isolate_);
 }
 
