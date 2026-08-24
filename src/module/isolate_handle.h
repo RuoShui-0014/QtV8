@@ -1,6 +1,7 @@
 #pragma once
 
-#include <v8.h>
+#include "base/ref_counter.h"
+#include "v8.h"
 
 namespace embd {
 class V8PerIsolateData;
@@ -8,10 +9,10 @@ class V8PerIsolateData;
 
 namespace qtv8 {
 
-class V8Runner;
+class RunManager;
 class ContextHandle;
 
-class IsolateHandle : public std::enable_shared_from_this<IsolateHandle> {
+class IsolateHandle : public base::ThreadSafeRefCounter<IsolateHandle> {
  public:
   class Scope {
    public:
@@ -24,7 +25,7 @@ class IsolateHandle : public std::enable_shared_from_this<IsolateHandle> {
     v8::HandleScope handle_scope_;
   };
 
-  explicit IsolateHandle(V8Runner* v8_runner);
+  explicit IsolateHandle(RunManager* run_manager);
   ~IsolateHandle();
 
   v8::Isolate* GetIsolate() const;
@@ -42,6 +43,6 @@ class IsolateHandle : public std::enable_shared_from_this<IsolateHandle> {
   std::unique_ptr<v8::Isolate::CreateParams> create_params_;
   std::unique_ptr<Scope> isolate_scope_;
   std::unique_ptr<embd::V8PerIsolateData> per_isolate_data_;
-  std::unique_ptr<ContextHandle> default_context_handle_;
+  base::RefCounter<ContextHandle> default_context_handle_;
 };
 }  // namespace qtv8

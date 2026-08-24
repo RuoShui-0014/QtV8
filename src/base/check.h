@@ -1,71 +1,20 @@
 #pragma once
 
-#include <cstdlib>
-#include <iostream>
+#include "absl/log/absl_check.h"
 
-#include "base/config.h"
-
-#define BT_CHECK(condition)                                            \
-  do {                                                              \
-    if (!(condition)) {                                             \
-      std::cerr << "Debug assertion failed: " << #condition         \
-                << "\nFile: " << __FILE__ << "\nLine: " << __LINE__ \
-                << std::endl;                                       \
-      std::abort();                                                 \
-    }                                                               \
-  } while (false);
-
-#define BT_CHECK_EQ(condition_1, condition_2)                                              \
-  do {                                                                                  \
-    if (!((condition_1) == (condition_2)) {                                           \
-      std::cerr << "Debug assertion failed: " << #condition_1 << "==" << #condition_2 \
-                << "\nFile: " << __FILE__                 \
-                << "\nLine: " << __LINE__ << std::endl;                               \
-      std::abort();                                                                   \
-    }                                                                                   \
-  } while (false);
-
-#define BT_CHECK_NE(condition_1, condition_2)                                              \
-  do {                                                                                  \
-    if (!((condition_1) != (condition_2)) {                                           \
-      std::cerr << "Debug assertion failed: " << #condition_1 << "!=" << #condition_2 \
-                << "\nFile: " << __FILE__                 \
-                << "\nLine: " << __LINE__ << std::endl;                               \
-      std::abort();                                                                   \
-    }                                                                                   \
-  } while (false);
+#define BT_CHECK(condition) ABSL_CHECK(condition)
+#define BT_CHECK_EQ(condition_1, condition_2) \
+  ABSL_CHECK_EQ(condition_1, condition_2)
+#define BT_CHECK_NE(condition_1, condition_2) \
+  ABSL_CHECK_NE(condition_1, condition_2)
 
 #ifdef DEBUG
 
-#define BT_DCHECK(condition)                                           \
-  do {                                                              \
-    if (!(condition)) {                                             \
-      std::cerr << "Debug assertion failed: " << #condition         \
-                << "\nFile: " << __FILE__ << "\nLine: " << __LINE__ \
-                << std::endl;                                       \
-      std::abort();                                                 \
-    }                                                               \
-  } while (0);
-
-#define BT_DCHECK_EQ(condition_1, condition_2)                                             \
-  do {                                                                                  \
-    if (!((condition_1) == (condition_2)) {                                           \
-      std::cerr << "Debug assertion failed: " << #condition_1 << "==" << #condition_2 \
-                << "\nFile: " << __FILE__                 \
-                << "\nLine: " << __LINE__ << std::endl;                               \
-      std::abort();                                                                   \
-    }                                                                                   \
-  } while (0);
-
-#define BT_DCHECK_NE(condition_1, condition_2)                                             \
-  do {                                                                                  \
-    if (!((condition_1) != (condition_2)) {                                           \
-      std::cerr << "Debug assertion failed: " << #condition_1 << "!=" << #condition_2 \
-                << "\nFile: " << __FILE__                 \
-                << "\nLine: " << __LINE__ << std::endl;                               \
-      std::abort();                                                                   \
-    }                                                                                   \
-  } while (0);
+#define BT_DCHECK(condition) ABSL_DCHECK(condition)
+#define BT_DCHECK_EQ(condition_1, condition_2) \
+  ABSL_DCHECK_EQ(condition_1, condition_2)
+#define BT_DCHECK_NE(condition_1, condition_2) \
+  ABSL_DCHECK_NE(condition_1, condition_2)
 
 #else
 

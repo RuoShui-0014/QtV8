@@ -1,7 +1,7 @@
 #pragma once
 
-#include "config.h"
-#include "embedder/type_custom.h"
+#include "base/config.h"
+#include "embedder/emb_string.h"
 #include "v8-forward.h"
 #include "v8-isolate.h"
 #include "v8-local-handle.h"

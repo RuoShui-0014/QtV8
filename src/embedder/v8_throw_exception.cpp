@@ -5,17 +5,17 @@
 
 namespace embd {
 
-#define DEFINE_CREATE_AND_THROW_ERROR_FUNC(blinkErrorType, v8ErrorType,       \
-                                           defaultMessage)                    \
-  v8::Local<v8::Value> V8ThrowException::Create##blinkErrorType(              \
-      v8::Isolate* isolate, const embd::String& message) {                    \
-    return v8::Exception::v8ErrorType(                                        \
-        embd::V8String(isolate, message.empty() ? defaultMessage : message)); \
-  }                                                                           \
-                                                                              \
-  void V8ThrowException::Throw##blinkErrorType(v8::Isolate* isolate,          \
-                                               const embd::String& message) { \
-    ThrowException(isolate, Create##blinkErrorType(isolate, message));        \
+#define DEFINE_CREATE_AND_THROW_ERROR_FUNC(blinkErrorType, v8ErrorType,        \
+                                           defaultMessage)                     \
+  v8::Local<v8::Value> V8ThrowException::Create##blinkErrorType(               \
+      v8::Isolate* isolate, const embd::String& message) {                     \
+    return v8::Exception::v8ErrorType(                                         \
+        embd::V8String(isolate, message.IsNull() ? defaultMessage : message)); \
+  }                                                                            \
+                                                                               \
+  void V8ThrowException::Throw##blinkErrorType(v8::Isolate* isolate,           \
+                                               const embd::String& message) {  \
+    ThrowException(isolate, Create##blinkErrorType(isolate, message));         \
   }
 
 DEFINE_CREATE_AND_THROW_ERROR_FUNC(Error, Error, "Error")

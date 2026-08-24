@@ -1,29 +1,27 @@
-
 target("embedder")
     set_kind("static")
 
-    local function local_path(...)
-        return path.join(os.scriptdir(), ...)
-    end
     add_includedirs(
-        local_path("."),
-        local_path(".."),
-        {public = true}
+        path.join(os.scriptdir(), "."),
+        path.join(os.scriptdir(), ".."),
+        { public = true }
     )
-
     add_headerfiles("**.h")
     add_files("**.cpp")
 
-    -- V8 engine
-    local v8_src_dir = get_config("v8_src_dir")
-    if v8_src_dir and v8_src_dir ~= "" then
+    local v8_dir = get_config("v8_dir")
+    if v8_dir and v8_dir ~= "" then
         add_includedirs(
-            v8_src_dir,
-            path.join(v8_src_dir, "include"),
-            path.join(v8_src_dir, "include/libplatform"),
-            {public = true}
+            v8_dir,
+            path.join(v8_dir, "include"),
+            path.join(v8_dir, "include/libplatform"),
+            { public = true }
         )
-        add_linkdirs(path.join(v8_src_dir, "out/clang_x64_release/obj"))
+        add_linkdirs(path.join(v8_dir, "out/clang_x64_release/obj"))
+        add_links("v8_monolith")
+        if is_plat("windows") then
+            add_syslinks("winmm", "dbghelp")
+        end
     end
 
     add_defines(
@@ -40,14 +38,12 @@ target("embedder")
         "CPPGC_POINTER_COMPRESSION",
         "CPPGC_SLIM_WRITE_BARRIER",
         "CPPGC_ENABLE_LARGER_CAGE",
-        {public = true}
+        { public = true }
     )
 
-    add_links("v8_monolith")
-    if is_plat("windows") then
-        add_syslinks("winmm", "dbghelp")
-    end
-
-    add_deps("base")
-    add_packages("abseil")
+    add_deps(
+        "base",
+        "network",
+        "run_loop"
+    )
 target_end()

@@ -1,28 +1,28 @@
 #include "embedder/script_state.h"
 
 #include "embedder/script_wrappable.h"
+#include "spdlog/spdlog.h"
 
 namespace embd {
 
 // static
 ScriptState* ScriptState::Create(v8::Local<v8::Context> context) {
-  return embd::MakeCppgcObject<ScriptState>(context->GetIsolate(), context);
+  return embd::MakeIsolateCppgcObject<ScriptState>(context->GetIsolate(),
+                                                   context);
 }
 
 ScriptState::ScriptState(v8::Local<v8::Context> context)
-    : isolate_(context->GetIsolate()),
-      context_(isolate_, context),
-      per_context_data_(
-          embd::MakeCppgcObject<embd::V8PerContextData>(isolate_, context)) {
+    : isolate_{context->GetIsolate()},
+      context_{isolate_, context},
+      per_context_data_{
+          embd::MakeIsolateCppgcObject<embd::V8PerContextData>(isolate_,
+                                                               context)} {
   context_.SetWeak(this, &OnV8ContextCollectedCallback,
                    v8::WeakCallbackType::kParameter);
   context->SetAlignedPointerInEmbedderData(kV8ContextPerContextDataIndex, this);
 }
 
-ScriptState::~ScriptState() {
-  BT_DCHECK(!per_context_data_);
-  BT_DCHECK(context_.IsEmpty());
-}
+ScriptState::~ScriptState() {}
 
 void ScriptState::Trace(cppgc::Visitor* visitor) const {
   visitor->Trace(per_context_data_);
@@ -51,13 +51,17 @@ void ScriptState::DissociateContext() {
   // Cut the reference from V8 context to ScriptState.
   GetContext()->SetAlignedPointerInEmbedderData(kV8ContextPerContextDataIndex,
                                                 nullptr);
+  reference_from_v8_context_.Clear();
 
   // Cut the reference from ScriptState to V8 context.
-  context_.Clear();
+  context_.Reset();
 }
 
 void ScriptState::OnV8ContextCollectedCallback(
     const v8::WeakCallbackInfo<ScriptState>& data) {
-  data.GetParameter()->context_.Clear();
+  SPDLOG_TRACE("v8 context ScriptState release.");
+  data.GetParameter()->reference_from_v8_context_.Clear();
+  data.GetParameter()->context_.Reset();
 }
+
 }  // namespace embd

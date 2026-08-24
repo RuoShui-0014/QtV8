@@ -18,7 +18,7 @@ v8::Local<v8::Template> WrapperTypeInfo::GetV8ClassTemplate(
     case kIdlInterface:
       v8_template = v8::FunctionTemplate::New(
           isolate, V8ObjectConstructor::IsValidConstructorMode,
-          V8String(isolate, interface_name));
+          V8AtomicString(isolate, interface_name));
       break;
     case kIdlNamespace:
       v8_template = v8::ObjectTemplate::New(isolate);
@@ -26,7 +26,7 @@ v8::Local<v8::Template> WrapperTypeInfo::GetV8ClassTemplate(
     case kIdlCallbackInterface:
       v8_template = v8::FunctionTemplate::New(
           isolate, V8ObjectConstructor::IsValidConstructorMode,
-          V8String(isolate, interface_name));
+          V8AtomicString(isolate, interface_name));
       break;
     case kIdlObservableArray:
       v8_template = v8::FunctionTemplate::New(isolate);
@@ -42,6 +42,25 @@ v8::Local<v8::Template> WrapperTypeInfo::GetV8ClassTemplate(
   install_interface_template_func(isolate, v8_template);
   per_isolate_data->AddV8Template(this, v8_template);
   return v8_template;
+}
+
+v8::Local<v8::FunctionTemplate> WrapperTypeInfo::GetV8FunctionTemplate(
+    v8::Isolate* isolate) const {
+  return GetV8ClassTemplate(isolate).As<v8::FunctionTemplate>();
+}
+
+v8::Local<v8::ObjectTemplate> WrapperTypeInfo::GetV8PrototypeTemplate(
+    v8::Isolate* isolate) const {
+  auto interface_template{
+      GetV8ClassTemplate(isolate).As<v8::FunctionTemplate>()};
+  return interface_template->PrototypeTemplate();
+}
+
+v8::Local<v8::ObjectTemplate> WrapperTypeInfo::GetV8InstanceTemplate(
+    v8::Isolate* isolate) const {
+  auto interface_template{
+      GetV8ClassTemplate(isolate).As<v8::FunctionTemplate>()};
+  return interface_template->InstanceTemplate();
 }
 
 }  // namespace embd

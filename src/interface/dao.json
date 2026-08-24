@@ -6,23 +6,28 @@
     "parent": null,
     "tag": 14,
     "max_subclass_tag": 15,
-    "flags": []
   },
 
-  "constructor": { "args": [], "flags": [ "Illegal" ] },
+  "constructor": {
+    "Illegal": true
+  },
 
   "attributes": [
-    { "name": "dao", "writable": false, "args": [], "return": "Dao", "flags": ["kInstance"] }
+    { "name": "dao", "readonly": true, "args": [], "return": "Dao", "kInstance": true }
   ],
 
   "operations": [
-    { "name": "atob", "args": [ "string" ], "return": "string", "flags": [ "kInstance" ] },
-    { "name": "btoa", "args": [ "string" ], "return": "string", "flags": [ "kInstance" ] }
+    { "name": "atob", "args": [ "string", ], "return": "string", "ExceptionState": true, "kInstance": true, },
+    { "name": "btoa", "args": [ "string", ], "return": "string", "ExceptionState": true, "kInstance": true, },
+    { "name": "setTimeout", "args": [ "TimerCallback", "optional uint64", ], "return": "int64", "kInstance": true, "ScriptState": true, },
+    { "name": "clearTimeout", "args": [ "optional int64", ], "return": null, "kInstance": true, "ScriptState": true, },
+    { "name": "setInterval", "args": [ "TimerCallback", "optional uint64", ], "return": "int64", "kInstance": true, "ScriptState": true, },
+    { "name": "clearInterval", "args": [ "optional int64", ], "return": null, "kInstance": true, "ScriptState": true, },
   ],
 
   "exposed_constructs": [
-    {"name": "Dao", "type": "Dao", "flags": [ "kInstance" ]},
-    {"name": "DriverLoader", "type": "DriverLoader", "flags": [ "kInstance" ]},
-    {"name": "Event", "type": "Event", "flags": [ "kInstance" ]}
+    {"name": "Dao", "type": "Dao", "kInstance": true },
+    {"name": "DriverLoader", "type": "DriverLoader", "kInstance": true },
+    {"name": "Event", "type": "Event", "kInstance": true }
   ]
 }

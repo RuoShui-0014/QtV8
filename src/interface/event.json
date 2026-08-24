@@ -6,13 +6,14 @@
     "parent": null,
     "tag": 10,
     "max_subclass_tag": 11,
-    "flags": []
   },
 
-  "constructor": { "args": [], "flags": [] },
+  "constructor": {
+    "args": [],
+  },
 
   "attributes": [
-    { "name": "isTrusted", "writable": false, "args": [], "return": "boolean", "flags": [ "kInstance" ] }
+    { "name": "isTrusted", "readonly": true, "args": [], "return": "boolean", "kInstance": true }
   ],
 
   "operations": [],

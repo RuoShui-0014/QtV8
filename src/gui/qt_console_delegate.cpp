@@ -1,13 +1,14 @@
-#include "src/gui/qt_console_delegate.h"
+#include "gui/qt_console_delegate.h"
 
-#include "src/gui/QtV8GUI.h"
-#include "src/gui/v8_runner.h"
-#include "src/module/isolate_handle.h"
+#include "gui/QtV8GUI.h"
+#include "gui/run_manager.h"
+#include "module/isolate_handle.h"
 
 namespace qtv8 {
 
-QtConsoleDelegate::QtConsoleDelegate(V8Runner* runner)
-    : runner_{runner}, isolate_{runner_->GetHandle()->GetIsolate()} {}
+QtConsoleDelegate::QtConsoleDelegate(RunManager* run_manager)
+    : isolate_{run_manager->GetHandle()->GetIsolate()},
+      run_manager_{run_manager} {}
 QtConsoleDelegate::~QtConsoleDelegate() = default;
 
 void QtConsoleDelegate::Assert(const v8::debug::ConsoleCallArguments& args,
@@ -38,12 +39,11 @@ void QtConsoleDelegate::Log(const v8::debug::ConsoleCallArguments& args,
     }
     log.append(*str);
   }
-  runner_->GetUI()->AddLog(log);
+  run_manager_->GetUI()->AddLog(log);
 }
+
 void QtConsoleDelegate::Clear(const v8::debug::ConsoleCallArguments& args,
-                              const v8::debug::ConsoleContext& context) {
-  runner_->SignalClear();
-}
+                              const v8::debug::ConsoleContext& context) {}
 
 void QtConsoleDelegate::Error(const v8::debug::ConsoleCallArguments& args,
                               const v8::debug::ConsoleContext&) {}

@@ -1,4 +1,4 @@
-#include "src/module/qt_platform.h"
+#include "module/qt_platform.h"
 
 #include <include/libplatform/v8-tracing.h>
 #include <libplatform.h>
@@ -6,7 +6,7 @@
 #include <QDateTime>
 #include <QThreadPool>
 
-#include "src/embedder/v8_per_isolate_data.h"
+#include "embedder/v8_per_isolate_data.h"
 
 namespace qtv8 {
 
@@ -24,7 +24,10 @@ std::shared_ptr<v8::TaskRunner> QtV8Platform::GetForegroundTaskRunner(
     v8::TaskPriority priority) {
   const embd::V8PerIsolateData* v8_per_isolate_data{
       embd::V8PerIsolateData::From(isolate)};
-  return v8_per_isolate_data->GetTaskRunner();
+  if (v8_per_isolate_data) {
+    return v8_per_isolate_data->GetV8TaskRunner(priority);
+  }
+  return {};
 }
 
 void QtV8Platform::PostTaskOnWorkerThreadImpl(
@@ -46,7 +49,11 @@ void QtV8Platform::PostDelayedTaskOnWorkerThreadImpl(
 bool QtV8Platform::IdleTasksEnabled(v8::Isolate* isolate) {
   const embd::V8PerIsolateData* v8_per_isolate_data{
       embd::V8PerIsolateData::From(isolate)};
-  return v8_per_isolate_data->GetTaskRunner()->IdleTasksEnabled();
+  if (v8_per_isolate_data) {
+    return v8_per_isolate_data->GetV8TaskRunner(v8::TaskPriority::kBestEffort)
+        ->IdleTasksEnabled();
+  }
+  return false;
 }
 
 std::unique_ptr<v8::JobHandle> QtV8Platform::CreateJobImpl(

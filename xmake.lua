@@ -26,7 +26,7 @@ set_config("pkg_installdir", "$(projectdir)/vendor")
 -- Override via: xmake f --qt_dir=... --v8_src_dir=...
 -- ============================================================
 -- —— 选项 ——
-option("v8_src_dir")
+option("v8_dir")
     set_default("E:/src/v8_13.0.245.18/v8")
     set_showmenu(true)
     set_description("V8 source directory path")
@@ -56,17 +56,12 @@ end
 
 add_cxflags("/utf-8", "/GR-", "-Wno-unused-result", {force = true})
 
--- ============================================================
--- Third-party dependencies (xmake package manager)
--- ============================================================
-add_requires("abseil", {configs = {runtimes = "MT"}})
-
 includes("src/base")
+includes("src/network")
 includes("src/embedder")
 includes("src/interface")
--- ============================================================
--- Target: QtV8
--- ============================================================
+includes("src/run_loop")
+
 target("QtV8")
     -- Enable Qt auto-processing (moc/uic/rcc) for Qt6 Widgets app
     add_rules("qt.widgetapp_static")
@@ -74,8 +69,11 @@ target("QtV8")
         set_policy("windows.manifest.uac", "admin")
     end 
 
-    
-    add_includedirs("./", "./src")
+    add_includedirs(
+        "src",
+        "src/gui",
+        "src/module"
+    )
     add_files(
         "src/main.cpp",
 
@@ -83,55 +81,25 @@ target("QtV8")
         "src/gui/QtV8GUI.cpp",
         "src/gui/QtV8GUI.h",
         "src/gui/QtV8GUI.ui",
+        "src/gui/themes.qrc",
+        "src/gui/js_syntax_highlighter.cpp",
+        "src/gui/js_syntax_highlighter.h",
         "src/gui/qt_v8_thread.cpp",
         "src/gui/qt_v8_thread.h",
-        "src/gui/v8_runner.cpp",
-        "src/gui/v8_runner.h",
+        "src/gui/run_manager.cpp",
+        "src/gui/run_manager.h",
         "src/gui/qt_console_delegate.cpp",
         "src/gui/qt_console_delegate.h",
-
-        -- base
-        "src/base/logger.cpp",
 
         -- module
         "src/module/qt_platform.cpp",
         "src/module/qt_platform.h",
-        "src/module/qt_task_runner.cpp",
-        "src/module/qt_task_runner.h",
         "src/module/initializer.cpp",
         "src/module/initializer.h",
         "src/module/isolate_handle.cpp",
         "src/module/isolate_handle.h",
         "src/module/context_handle.cpp",
-        "src/module/context_handle.h",
-        "src/module/inspector/inspector_agent.cpp",
-        "src/module/inspector/inspector_agent.h",
-
-        -- embedder
-        "src/embedder/v8_object_constructor.cpp",
-        "src/embedder/v8_object_constructor.h",
-        "src/embedder/generated_code_helper.cpp",
-        "src/embedder/generated_code_helper.h",
-        "src/embedder/wrapper_type_info.cpp",
-        "src/embedder/wrapper_type_info.h",
-        "src/embedder/script_wrappable.cpp",
-        "src/embedder/script_wrappable.h",
-        "src/embedder/v8_per_isolate_data.cpp",
-        "src/embedder/v8_per_isolate_data.h",
-        "src/embedder/v8_per_context_data.cpp",
-        "src/embedder/v8_per_context_data.h",
-        "src/embedder/v8_initialize.cpp",
-        "src/embedder/v8_initialize.h",
-        "src/embedder/copy_js_value.cpp",
-        "src/embedder/copy_js_value.h",
-
-        -- interface
-        "src/interface/dao.cpp",
-        "src/interface/dao.h",
-        "src/interface/driver_loader.cpp",
-        "src/interface/driver_loader.h",
-        "src/interface/event.cpp",
-        "src/interface/event.h"
+        "src/module/context_handle.h"
     )
 
     add_defines(
@@ -176,6 +144,12 @@ target("QtV8")
         end
     end
 
+    add_deps(
+        "embedder",
+        "interface",
+        "run_loop"
+    )
+
     -- Windows system libs (only non-default deps; MSVC defaults auto-resolved)
     if is_plat("windows") then
         add_syslinks(
@@ -198,8 +172,4 @@ target("QtV8")
         add_includedirs(path.join(qt_dir, "include/QtNetwork/6.9.1"))
         add_includedirs(path.join(qt_dir, "include/QtNetwork/6.9.1/QtNetwork"))
     end
-
-    add_packages("abseil")
-
-    add_deps("embedder", "interface")
 target_end()

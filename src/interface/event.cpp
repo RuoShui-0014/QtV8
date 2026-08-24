@@ -1,20 +1,16 @@
 #include "interface/event.h"
 
-#include "base/check.h"
 #include "embedder/script_wrappable.h"
-#ifdef DEBUG
-#include <iostream>
-#endif
+#include "spdlog/spdlog.h"
 
 namespace qtv8 {
 
 Event::Event() {
-  DCODE({ std::cout << "Event::Event\n"; });
-  data_ = std::make_unique<uint8_t>(1024 * 5);
+  SPDLOG_TRACE("Event::Event");
 }
 
 Event::~Event() {
-  DCODE({ std::cout << "Event::~Event\n"; });
+  SPDLOG_TRACE("Event::~Event");
 }
 
 Event* Event::Create() {
@@ -22,7 +18,7 @@ Event* Event::Create() {
 }
 
 void Event::Trace(cppgc::Visitor* visitor) const {
-  DCODE({ std::cout << "Event::Trace\n"; });
+  SPDLOG_TRACE("Event::Trace");
   embd::ScriptWrappable::Trace(visitor);
 }
 

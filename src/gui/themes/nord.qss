@@ -1,0 +1,215 @@
+/* ============================================================
+ * QtV8 主题：Nord 蓝
+ * ============================================================ */
+QWidget {
+    background-color: #2e3440;
+    color: #eceff4;
+    font-family: "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei";
+    font-size: 13px;
+}
+QLabel {
+    background-color: transparent;
+}
+QToolTip {
+    background-color: #3b4252;
+    color: #eceff4;
+    border: 1px solid #4c566a;
+}
+
+/* ---- 顶部标题栏 ---- */
+QFrame#headerPanel {
+    background-color: #2b303b;
+    border-bottom: 1px solid #4c566a;
+}
+QLabel#titleLabel {
+    font-size: 16px;
+    font-weight: 600;
+    color: #eceff4;
+}
+QLabel#subtitleLabel {
+    font-size: 11px;
+    color: #7f8ca3;
+}
+
+/* ---- 按钮 ---- */
+QPushButton {
+    background-color: #3b4252;
+    color: #eceff4;
+    border: 1px solid #4c566a;
+    border-radius: 6px;
+    padding: 7px 18px;
+    font-weight: 500;
+}
+QPushButton:hover {
+    background-color: #434c5e;
+    border-color: #616e88;
+}
+QPushButton:pressed {
+    background-color: #242933;
+}
+QPushButton:disabled {
+    color: #7f8ca3;
+    background-color: #242933;
+    border-color: #3b4252;
+}
+QPushButton#btnClean {
+    background-color: transparent;
+}
+QPushButton#btnClean:hover {
+    background-color: #3b4252;
+}
+QPushButton#btnRun {
+    background-color: #88c0d0;
+    color: #2e3440;
+    border-color: #88c0d0;
+    font-weight: 600;
+    min-width: 72px;
+}
+QPushButton#btnRun:hover {
+    background-color: #a3d3e0;
+}
+QPushButton#btnRun:pressed {
+    background-color: #6fa7b8;
+}
+QPushButton#btnDebug {
+    background-color: transparent;
+    border-color: #ebcb8b;
+    color: #ebcb8b;
+}
+QPushButton#btnDebug:hover {
+    background-color: #4c566a;
+}
+QPushButton#btnDebug:checked {
+    background-color: #ebcb8b;
+    color: #2e3440;
+    border-color: #ebcb8b;
+}
+
+/* ---- 主题选择 ---- */
+QLabel#themeLabel {
+    font-size: 12px;
+    color: #d8dee9;
+}
+QComboBox {
+    background-color: #3b4252;
+    color: #eceff4;
+    border: 1px solid #4c566a;
+    border-radius: 6px;
+    padding: 6px 10px;
+    min-width: 120px;
+}
+QComboBox:hover {
+    border-color: #616e88;
+}
+QComboBox::drop-down {
+    border: none;
+    width: 24px;
+}
+QComboBox::down-arrow {
+    border-left: 4px solid transparent;
+    border-right: 4px solid transparent;
+    border-top: 5px solid #eceff4;
+    margin-right: 8px;
+}
+QComboBox QAbstractItemView {
+    background-color: #2b303b;
+    color: #eceff4;
+    border: 1px solid #4c566a;
+    selection-background-color: #4c566a;
+    selection-color: #eceff4;
+    outline: none;
+}
+
+/* ---- 代码 / 日志区域 ---- */
+QTextEdit#codeEditor,
+QPlainTextEdit#logOutput {
+    background-color: #2b303b;
+    border: none;
+    padding: 10px;
+    selection-background-color: #4c566a;
+    selection-color: #eceff4;
+    /* 代码等宽字体：优先现代编程字体，CJK 回退到微软雅黑 */
+    font-family: "Cascadia Code", "JetBrains Mono", "Cascadia Mono",
+                 "Consolas", "Courier New", "Microsoft YaHei UI", monospace;
+}
+QTextEdit#codeEditor {
+    border-bottom: 1px solid #4c566a;
+    font-size: 14px;
+}
+QPlainTextEdit#logOutput {
+    color: #d8dee9;
+    font-size: 13px;
+}
+
+/* ---- 分隔条 ---- */
+QSplitter {
+    background-color: #2e3440;
+}
+QSplitter::handle {
+    background-color: #3b4252;
+}
+QSplitter::handle:hover {
+    background-color: #88c0d0;
+}
+
+/* ---- 底部状态栏 ---- */
+QFrame#footerBar {
+    background-color: #2b303b;
+    border-top: 1px solid #4c566a;
+}
+QLabel#statusDot {
+    color: #a3be8c;
+    font-size: 10px;
+}
+QLabel#statusLabel {
+    font-size: 12px;
+    color: #d8dee9;
+}
+QLabel#engineLabel {
+    font-size: 11px;
+    color: #7f8ca3;
+}
+
+/* ---- 滚动条 ---- */
+QScrollBar:vertical {
+    background: transparent;
+    width: 10px;
+    margin: 0;
+}
+QScrollBar::handle:vertical {
+    background: #4c566a;
+    min-height: 30px;
+    border-radius: 5px;
+}
+QScrollBar::handle:vertical:hover {
+    background: #616e88;
+}
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0px;
+}
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical {
+    background: transparent;
+}
+QScrollBar:horizontal {
+    background: transparent;
+    height: 10px;
+    margin: 0;
+}
+QScrollBar::handle:horizontal {
+    background: #4c566a;
+    min-width: 30px;
+    border-radius: 5px;
+}
+QScrollBar::handle:horizontal:hover {
+    background: #616e88;
+}
+QScrollBar::add-line:horizontal,
+QScrollBar::sub-line:horizontal {
+    width: 0px;
+}
+QScrollBar::add-page:horizontal,
+QScrollBar::sub-page:horizontal {
+    background: transparent;
+}

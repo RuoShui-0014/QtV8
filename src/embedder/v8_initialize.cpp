@@ -1,11 +1,11 @@
 #include "embedder/v8_initialize.h"
 
-#include "embedder/read_value.h"
-#include "embedder/v8_binding.h"
+#include <iostream>
 
 namespace embd {
 
-void FatalErrorCallback(const char* location, const char* message) {
+void V8Initialize::FatalErrorCallback(const char* location,
+                                      const char* message) {
   std::cerr << "========== V8 FATAL ERROR ==========" << std::endl;
 
   if (location) {
@@ -43,9 +43,9 @@ size_t V8Initialize::NearHeapLimitCallback(void* data,
 }
 
 void V8Initialize::InitializeIsolate(v8::Isolate* isolate) {
-  isolate->SetFatalErrorHandler(FatalErrorCallback);
-  isolate->SetPrepareStackTraceCallback(
-      V8Initialize::PrepareStackTraceCallback);
+  isolate->SetFatalErrorHandler(V8Initialize::FatalErrorCallback);
+  // isolate->SetPrepareStackTraceCallback(
+  //     V8Initialize::PrepareStackTraceCallback);
   isolate->AddNearHeapLimitCallback(V8Initialize::NearHeapLimitCallback,
                                     isolate);
 }

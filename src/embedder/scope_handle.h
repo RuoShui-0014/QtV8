@@ -44,7 +44,7 @@ class ScopeHandle {
   bool IsWeak() const { return handle_.IsWeak(); }
 
  private:
-  v8::Isolate* isolate_{nullptr};
+  v8::Isolate* isolate_{};
   v8::Global<T> handle_;
 };
 
@@ -94,7 +94,7 @@ class ScopeHandle<v8::Context> {
   bool IsWeak() const { return handle_.IsWeak(); }
 
  private:
-  v8::Isolate* isolate_{nullptr};
+  v8::Isolate* isolate_{};
   v8::Global<v8::Context> handle_;
 };
 

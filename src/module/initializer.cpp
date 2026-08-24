@@ -1,9 +1,9 @@
-#include "src/module/initializer.h"
+#include "module/initializer.h"
 
 #include <include/libplatform/libplatform.h>
 #include <include/v8-cppgc.h>
 
-#include "src/module/qt_platform.h"
+#include "module/qt_platform.h"
 
 namespace qtv8 {
 

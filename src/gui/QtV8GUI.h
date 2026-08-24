@@ -11,6 +11,7 @@ namespace Ui {
 class QtV8GUI;
 }
 
+class JsSyntaxHighlighter;
 class QtV8Thread;
 
 class LogBuffer {
@@ -54,17 +55,21 @@ class QtV8GUI : public QWidget {
   void SignalRunCode(const QString& code);
 
  public slots:
-  void SlotRunCode();
-  void SlotClean();
-  void SlotDebug() const;
-  void SlotShow(const QString& log) const;
-  void SlotFlushLogs();
+  void RunCode();
+  void CleanLogs();
+  void EnableDebug();
+  void FlushLogs();
+  void ThemeChanged(int index);
 
  private:
+  void ApplyTheme(int index);
+  void SetRunningState(bool running);
+
   std::unique_ptr<Ui::QtV8GUI> ui_;
+  std::unique_ptr<QtV8Thread> v8_thread_;
   std::unique_ptr<QTimer> timer_log_flush_;
   LogBuffer log_buffer_;
-  std::unique_ptr<QtV8Thread> v8_thread_;
+  std::unique_ptr<JsSyntaxHighlighter> js_highlighter_;
 };
 
 }  // namespace qtv8

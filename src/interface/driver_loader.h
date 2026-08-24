@@ -1,7 +1,18 @@
 #pragma once
 
+// Ensure winsock2.h is included before winsock.h to avoid redefinition
+// conflicts (windows.h pulls in winsock.h unless WIN32_LEAN_AND_MEAN is set,
+// and libuv/uv.h later includes winsock2.h).
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <winsock2.h>
 #include <windows.h>
 
+#include "embedder/emb_string.h"
 #include "embedder/script_wrappable.h"
 #include "embedder/wrapper_type_info.h"
 
@@ -19,7 +30,7 @@ class DriverLoader final : public embd::ScriptWrappable {
   BOOL success_;
   SC_HANDLE sc_manage_handle_;
   SC_HANDLE sc_service_handle_;
-  std::string driver_name_;
+  embd::String driver_name_;
 
  public:
   explicit(false) DriverLoader();
@@ -29,8 +40,8 @@ class DriverLoader final : public embd::ScriptWrappable {
 
   explicit operator bool() const { return success_; }
 
-  std::string Print() { return driver_name_; }
-  void Load(const std::string& driver_name, const std::string& driver_path);
+  embd::String Print() { return driver_name_; }
+  void Load(const embd::String& driver_name, const embd::String& driver_path);
   void Unload();
 
   void Trace(cppgc::Visitor* visitor) const override;

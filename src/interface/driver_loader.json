@@ -6,14 +6,15 @@
     "parent": null,
     "tag": 12,
     "max_subclass_tag": 13,
-    "flags": []
   },
 
-  "constructor": { "args": [], "flags": [] },
+  "constructor": {
+    "args": [],
+  },
 
   "operations": [
-    { "name": "print", "args": [], "return": "string", "flags": [ "kInstance" ] },
-    { "name": "load", "args": [ "string", "string" ], "return": null, "flags": [ "kPrototype" ] },
-    { "name": "unload", "args": [], "return": null, "flags": [ "kPrototype" ] }
+    { "name": "print", "args": [], "return": "string", "kInstance": true },
+    { "name": "load", "args": [ "string", "string" ], "return": null, "kInstance": true },
+    { "name": "unload", "args": [], "return": null, "kInstance": true }
   ]
 }

@@ -1,8 +1,5 @@
 #include "interface/driver_loader.h"
 
-#include <winsvc.h>
-
-#include "base/check.h"
 #include "embedder/script_wrappable.h"
 
 namespace qtv8 {
@@ -22,12 +19,11 @@ void ErrorInfo(const DWORD err) {
 }
 
 DriverLoader::DriverLoader()
-    : success_{FALSE}, sc_manage_handle_{nullptr}, sc_service_handle_{nullptr} {
-  DCODE({ std::cout << "DriverLoader::DriverLoader" << std::endl; });
-}
+    : success_{FALSE},
+      sc_manage_handle_{nullptr},
+      sc_service_handle_{nullptr} {}
 
 DriverLoader::~DriverLoader() {
-  DCODE({ std::cout << "DriverLoader::~DriverLoader" << std::endl; });
   Unload();
 }
 
@@ -35,17 +31,13 @@ DriverLoader* DriverLoader::Create() {
   return embd::MakeThreadCppgcObject<DriverLoader>();
 }
 
-void DriverLoader::Load(const std::string& driver_name,
-                        const std::string& driver_path) {
+void DriverLoader::Load(const embd::String& driver_name,
+                        const embd::String& driver_path) {
   driver_name_ = driver_name;
   // 1.打开服务控制管理器
   sc_manage_handle_ = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_ALL_ACCESS);
   if (!sc_manage_handle_) {
     const DWORD err = GetLastError();
-    DCODE({
-      std::wcout << L"Failed to open service control manager (error: " << err
-                 << ")" << std::endl;
-    });
     ErrorInfo(err);
     return;
   }
@@ -63,18 +55,10 @@ void DriverLoader::Load(const std::string& driver_name,
                                         SERVICE_ALL_ACCESS);
       if (!sc_service_handle_) {
         const DWORD err = GetLastError();
-        DCODE({
-          std::wcout << L"Failed to open existing service (error: " << err
-                     << ")" << std::endl;
-        });
         ErrorInfo(err);
         return;
       }
     } else {
-      DCODE({
-        std::wcout << L"Failed to create service (error: " << err << ")"
-                   << std::endl;
-      });
       ErrorInfo(err);
       return;
     }
@@ -85,22 +69,15 @@ void DriverLoader::Load(const std::string& driver_name,
       !start_result) {
     if (const DWORD err = GetLastError();
         err != ERROR_SERVICE_ALREADY_RUNNING) {
-      DCODE({
-        std::wcout
-            << L"Failed to start service, last driver not quit kernel. (error: "
-            << err << ")" << std::endl;
-      });
       ErrorInfo(err);
       return;
     }
   }
 
-  DCODE({ std::wcout << L"Driver service already running" << std::endl; });
   success_ = TRUE;
 }
 
 void DriverLoader::Unload() {
-  DCODE({ std::cout << "DriverLoader::Unload" << std::endl; });
   if (sc_service_handle_) {
     SERVICE_STATUS status{};
     BOOL result =
@@ -115,7 +92,6 @@ void DriverLoader::Unload() {
 }
 
 void DriverLoader::Trace(cppgc::Visitor* visitor) const {
-  DCODE({ std::cout << "DriverLoader::Trace()" << std::endl; });
   embd::ScriptWrappable::Trace(visitor);
 }
 

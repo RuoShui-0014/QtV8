@@ -2,15 +2,15 @@
 
 #include <src/debug/interface-types.h>
 
-#include "src/base/safe_ptr.h"
+#include "base/raw_ptr.h"
 
 namespace qtv8 {
 
-class V8Runner;
+class RunManager;
 
 class QtConsoleDelegate final : public v8::debug::ConsoleDelegate {
  public:
-  explicit QtConsoleDelegate(V8Runner* runner);
+  explicit QtConsoleDelegate(RunManager* runner);
   ~QtConsoleDelegate() override;
 
   void Assert(const v8::debug::ConsoleCallArguments& args,
@@ -43,7 +43,7 @@ class QtConsoleDelegate final : public v8::debug::ConsoleDelegate {
              const v8::debug::ConsoleContext&) override;
 
  private:
-  dao::base::SafePtr<V8Runner> runner_;
-  v8::Isolate* isolate_{nullptr};
+  v8::Isolate* isolate_{};
+  base::RawPtr<RunManager> run_manager_;
 };
 }  // namespace qtv8

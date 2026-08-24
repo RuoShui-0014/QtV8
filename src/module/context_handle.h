@@ -3,7 +3,9 @@
 #include <cppgc/persistent.h>
 #include <v8.h>
 
+#include "base/ref_counter.h"
 #include "embedder/scope_handle.h"
+#include "embedder/script_state.h"
 
 namespace embedder {
 class V8PerContextData;
@@ -13,9 +15,9 @@ namespace qtv8 {
 
 class IsolateHandle;
 
-class ContextHandle {
+class ContextHandle : public base::ThreadSafeRefCounter<ContextHandle> {
  public:
-  explicit ContextHandle(const std::shared_ptr<IsolateHandle>& isolate_handle);
+  explicit ContextHandle(const base::RefCounter<IsolateHandle>& isolate_handle);
   ~ContextHandle();
 
   [[nodiscard]] v8::Isolate* GetIsolate() const;
@@ -28,7 +30,8 @@ class ContextHandle {
 
  private:
   v8::Isolate* isolate_{nullptr};
-  std::shared_ptr<IsolateHandle> isolate_handle_;
+  base::RefCounter<IsolateHandle> isolate_handle_;
+  cppgc::Persistent<embd::ScriptState> script_state_;
   embd::ScopeHandle<v8::Context> default_context_;
   // cppgc::Persistent<embd::V8PerContextData> v8_per_context_data_;
 };

@@ -1,17 +1,16 @@
-#include "src/module/context_handle.h"
+#include "module/context_handle.h"
 
 #include <src/debug/debug-interface.h>
 
-#include "src/embedder/script_wrappable.h"
-#include "src/embedder/v8_binding.h"
-#include "src/embedder/v8_per_context_data.h"
-#include "src/interface/dao.h"
-#include "src/module/isolate_handle.h"
+#include "embedder/script_wrappable.h"
+#include "embedder/v8_binding.h"
+#include "interface/dao.h"
+#include "module/isolate_handle.h"
 
 namespace qtv8 {
 
 ContextHandle::ContextHandle(
-    const std::shared_ptr<IsolateHandle>& isolate_handle)
+    const base::RefCounter<IsolateHandle>& isolate_handle)
     : isolate_{isolate_handle->GetIsolate()}, isolate_handle_{isolate_handle} {}
 
 ContextHandle::~ContextHandle() = default;
@@ -54,13 +53,11 @@ v8::Local<v8::Context> ContextHandle::GetContext() const {
 
 void ContextHandle::SetContext(
     const v8::Local<v8::ObjectTemplate> global_template) {
-  const v8::Local context{
-      v8::Context::New(isolate_, nullptr, global_template, {})};
+  v8::Local context{v8::Context::New(isolate_, nullptr, global_template, {})};
   v8::Context::Scope context_scope{context};
-  // v8_per_context_data_ =
-  //     embd::MakeCppgcObject<embd::V8PerContextData>(isolate_, context);
+  script_state_ = embd::ScriptState::Create(context);
   default_context_ = embd::ScopeHandle{isolate_, context};
-  Dao* window{embd::MakeCppgcObject<Dao>(isolate_)};
+  Dao* window{embd::MakeThreadCppgcObject<Dao>()};
   window->AssociateWithWrapper(isolate_, context->Global());
 }
 
