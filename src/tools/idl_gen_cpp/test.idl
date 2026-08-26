@@ -1,0 +1,8 @@
+
+interface Test: TParent {
+    const double pi = 3.14159;
+    void foo();
+    [XAttr] attribute long baz;
+    attribute string bar;
+    readonly attribute DOMString readonlyAttr;
+};
