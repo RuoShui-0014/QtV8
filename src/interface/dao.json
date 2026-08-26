@@ -4,8 +4,8 @@
   "interface": {
     "name": "Dao",
     "parent": null,
-    "tag": 14,
-    "max_subclass_tag": 15,
+    "tag": 13,
+    "max_subclass_tag": 13,
   },
 
   "constructor": {
@@ -28,6 +28,7 @@
   "exposed_constructs": [
     {"name": "Dao", "type": "Dao", "kInstance": true },
     {"name": "DriverLoader", "type": "DriverLoader", "kInstance": true },
-    {"name": "Event", "type": "Event", "kInstance": true }
+    {"name": "Event", "type": "Event", "kInstance": true },
+    {"name": "Request", "type": "Request", "kInstance": true },
   ]
 }

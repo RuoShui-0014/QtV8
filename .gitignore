@@ -4,5 +4,6 @@
 /.vscode/
 /.xmake/
 /build/
+/log/
 /src/interface/tools/json_gen_cpp/__pycache__/
 /src/interface/tools/json_gen_cpp/json5/__pycache__/

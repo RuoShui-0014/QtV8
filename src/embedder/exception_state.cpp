@@ -1,7 +1,7 @@
 #include "embedder/exception_state.h"
 
 #include "base/check.h"
-#include "core/dom/dom_exception.h"
+// #include "core/dom/dom_exception.h"
 #include "embedder/script_state.h"
 #include "embedder/v8_throw_exception.h"
 #include "v8-exception.h"
@@ -41,10 +41,10 @@ void ExceptionState::ThrowWasmCompileError(const char* message) {
   ThrowWasmCompileError(String(message));
 }
 
-void ExceptionState::ThrowDOMException(DOMExceptionCode exception_code,
-                                       const char* message) {
-  ThrowDOMException(exception_code, String(message));
-}
+// void ExceptionState::ThrowDOMException(DOMExceptionCode exception_code,
+//                                        const char* message) {
+//   ThrowDOMException(exception_code, String(message));
+// }
 
 void ExceptionState::SetExceptionInfo(ExceptionCode exception_code,
                                       const String& message) {
@@ -60,27 +60,27 @@ void ExceptionState::SetExceptionInfo(ExceptionCode exception_code,
   dummy_this->message_ = message;
 }
 
-void ExceptionState::ThrowDOMException(DOMExceptionCode exception_code,
-                                       const String& message) {
-  SetExceptionInfo(ToExceptionCode(exception_code), message);
-  if (isolate_) {
-    // BT_DCHECK(s_create_dom_exception_func_);
-    // v8::Local<v8::Value> exception = s_create_dom_exception_func_(
-    //     isolate_, exception_code, message, String());
-    v8::Local<v8::Value> exception_obj;
-    if (isolate_->IsExecutionTerminating()) {
-      exception_obj = v8::Local<v8::Value>();
-    } else {
-      auto* dom_exception = embd::MakeThreadCppgcObject<dweb::DOMException>(
-          exception_code, message, embd::String());
-      auto current_context = isolate_->GetCurrentContext();
-      exception_obj = dom_exception->ToV8(isolate_);
-      v8::Exception::CaptureStackTrace(current_context,
-                                       exception_obj.As<v8::Object>());
-    }
-    V8ThrowException::ThrowException(isolate_, exception_obj);
-  }
-}
+// void ExceptionState::ThrowDOMException(DOMExceptionCode exception_code,
+//                                        const String& message) {
+//   SetExceptionInfo(ToExceptionCode(exception_code), message);
+//   if (isolate_) {
+//     // BT_DCHECK(s_create_dom_exception_func_);
+//     // v8::Local<v8::Value> exception = s_create_dom_exception_func_(
+//     //     isolate_, exception_code, message, String());
+//     v8::Local<v8::Value> exception_obj;
+//     if (isolate_->IsExecutionTerminating()) {
+//       exception_obj = v8::Local<v8::Value>();
+//     } else {
+//       auto* dom_exception = embd::MakeThreadCppgcObject<dweb::DOMException>(
+//           exception_code, message, embd::String());
+//       auto current_context = isolate_->GetCurrentContext();
+//       exception_obj = dom_exception->ToV8(isolate_);
+//       v8::Exception::CaptureStackTrace(current_context,
+//                                        exception_obj.As<v8::Object>());
+//     }
+//     V8ThrowException::ThrowException(isolate_, exception_obj);
+//   }
+// }
 
 void ExceptionState::ThrowSecurityError(const String& sanitized_message,
                                         const String& unsanitized_message) {

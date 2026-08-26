@@ -36,18 +36,10 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
         try:
             with open(json_file, "r", encoding="utf-8") as f:
                 data = json5.load(f)
-            class_name = data.get("interface", {}).get("class_name", "")
-            iface_name = data.get("interface", {}).get("name", "")
-            file_name = json_file.stem
-            if iface_name:
-                g_name_map[iface_name] = {
-                    "type": "v8_interface",
-                    "file_name": file_name,
-                    "class_name": class_name,
-                    "iface_name": iface_name,
-                }
+            structs = []
             for item in data.get("structs", []):
                 class_name = item.get("name", "")
+                structs.append(class_name)
                 if class_name:
                     g_name_map[class_name] = {
                         "type": "v8_struct",
@@ -55,6 +47,17 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
                         "class_name": class_name,
                         "iface_name": class_name,
                     }
+            iface_name = data.get("interface", {}).get("name", "")
+            if iface_name:
+                file_name = json_file.stem
+                class_name = data.get("interface", {}).get("class_name", "")
+                g_name_map[iface_name] = {
+                    "type": "v8_interface",
+                    "file_name": file_name,
+                    "class_name": class_name,
+                    "iface_name": iface_name,
+                    "structs": structs,
+                }
         except Exception:
             continue
 
@@ -1057,7 +1060,7 @@ def main():
         description="Generate V8 bridge C++ code from a single JSON interface definition"
     )
     parser.add_argument(
-        "input",
+        "--input",
         help="Path to a single .json interface definition file")
     parser.add_argument(
         "--root-dir", "-i",
@@ -1068,9 +1071,31 @@ def main():
         help="Output directory for generated files. "
              "When specified, v8_ includes use bare filenames for build-dir resolution.")
     parser.add_argument(
+            "--gen-info-file", action="store_true",
+            help="Generated interface files")
+    parser.add_argument(
         "--dry-run", action="store_true",
         help="Print generated code without writing files")
     args = parser.parse_args()
+
+    # .json 文件所在的根目录
+    if args.root_dir:
+            root_dir = Path(args.root_dir).resolve()
+    else:
+        raise ValueError("buidl json interface root dir can not be null.")
+    # 生成源文件所在目录
+    if args.output_dir:
+        out_dir = Path(args.output_dir).resolve()
+    else:
+        raise ValueError("buidl json interface out dir can not be null.")
+
+    # 构建接口名→文件名stem映射
+    # 指定 --output-dir 时缓存写入输出目录 (v8_bindings), 实现跨文件共享和持久化;
+    # 未指定时默认写入脚本旁 .cache/, 不影响源码目录.
+    global g_name_map
+    g_name_map = build_name_map(root_dir, out_dir)
+    if args.gen_info_file:
+        return
 
     input_path = Path(args.input).resolve()
     if not input_path.exists():
@@ -1084,22 +1109,6 @@ def main():
     if not json_paths:
         print("No .json files found", file=sys.stderr)
         sys.exit(1)
-
-    # 确定输出目录
-    if args.root_dir:
-            root_dir = Path(args.root_dir).resolve()
-    else:
-        raise ValueError("buidl json interface root dir can not be null.")
-    if args.output_dir:
-        out_dir = Path(args.output_dir).resolve()
-    else:
-        raise ValueError("buidl json interface out dir can not be null.")
-
-    # 构建接口名→文件名stem映射
-    # 指定 --output-dir 时缓存写入输出目录 (v8_bindings), 实现跨文件共享和持久化;
-    # 未指定时默认写入脚本旁 .cache/, 不影响源码目录.
-    global g_name_map
-    g_name_map = build_name_map(root_dir, out_dir)
 
     for json_path in json_paths:
         # 解析单个 JSON 文件

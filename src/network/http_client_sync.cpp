@@ -1,4 +1,4 @@
-#include "http_client_sync.h"
+#include "network/http_client_sync.h"
 
 #include <cstring>
 #include <string>
@@ -232,7 +232,7 @@ struct SyncHttpClient::Impl {
     }
 
     // ---- TLS 指纹模拟 ----
-    absl::AnyInvocable<int(void*, void*)> tls_callback;
+    // base::Callback<int(void*, void*)> tls_callback;
     // if (req.tls_fingerprint_id > 0) {
     //   tls_callback =
     //       TlsFingerprintSimulator::GetCallback(req.tls_fingerprint_id);

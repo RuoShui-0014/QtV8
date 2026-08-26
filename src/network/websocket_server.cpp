@@ -1,24 +1,23 @@
 #include "network/websocket_server.h"
 
-#include <algorithm>
+#include <libwebsockets.h>
+#include <spdlog/spdlog.h>
+#include <uv.h>
+
 #include <cstring>
 #include <deque>
-#include <map>
 #include <mutex>
-#include <set>
 #include <string>
 #include <vector>
 
-#include "libwebsockets.h"
-#include "spdlog/spdlog.h"
-#include "uv.h"
+#include "base/hash_map.h"
 
 namespace net {
 
 // ===========================================================================
 // 协议名称
 // ===========================================================================
-static constexpr const char* kWsProtocol = "net";
+static constexpr const char* kWsProtocol = "dweb";
 
 // ===========================================================================
 // 会话数据
@@ -109,7 +108,7 @@ struct WebSocketServer::Impl {
   bool running{false};
 
   int next_id{1};
-  std::map<int, lws*> clients;
+  base::FlatHashMap<int, lws*> clients;
   std::mutex mutex;
 
   WsServerOpenCallback on_open;
@@ -182,7 +181,7 @@ static int LwsCallback(lws* wsi,
       int id = impl->AddClient(wsi);
       pss->client_id = id;
       pss->initialized = true;
-      SPDLOG_DEBUG("[WS Server] Client {} connected", id);
+      SPDLOG_TRACE("[WS Server] Client {} connected", id);
       if (impl->on_open) {
         impl->on_open(id);
       }
@@ -222,7 +221,7 @@ static int LwsCallback(lws* wsi,
                          "client closed");
         }
         impl->RemoveClient(id);
-        SPDLOG_DEBUG("[WS Server] Client {} disconnected", id);
+        SPDLOG_TRACE("[WS Server] Client {} disconnected", id);
       }
       break;
     }
@@ -291,7 +290,7 @@ bool WebSocketServer::Listen(uv_loop_t* loop,
   impl_->uv_loop = loop;
   impl_->port = port;
   impl_->running = true;
-  SPDLOG_INFO("[WS Server] Listening on {}:{} (libwebsockets)", host, port);
+  SPDLOG_TRACE("[WS Server] Listening on {}:{} (libwebsockets)", host, port);
   return true;
 }
 

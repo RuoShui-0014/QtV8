@@ -1,0 +1,45 @@
+{
+  "namespace": "qtv8",
+  
+  "interface": {
+    "name": "Request",
+    "parent": null,
+    "tag": 12,
+    "max_subclass_tag": 12,
+  },
+
+  "structs": [
+    {
+      "name": "HttpResponse",
+      "fields": [
+        { "name": "status_code", "type": "int32", "default_value": "", },
+        { "name": "body", "type": "string", "default_value": "", },
+        { "name": "status_text", "type": "string", "default_value": "", },
+        { "name": "success", "type": "boolean", "default_value": "", },
+        { "name": "error_message", "type": "string", "default_value": "", },
+        { "name": "effective_url", "type": "string", "default_value": "", },
+      ],
+    },
+  ],
+
+  "constructor": {
+    "args": [],
+    "ScriptState": true,
+  },
+
+  "attributes": [
+    { "name": "onabort", "return": "RequestCallback", },
+    { "name": "onerror", "return": "RequestCallback", },
+    { "name": "onload", "return": "RequestCallback", },
+    { "name": "onloadend", "return": "RequestCallback", },
+    { "name": "onloadstart", "return": "RequestCallback", },
+    { "name": "onprogress", "return": "RequestCallback", },
+    { "name": "ontimeout", "return": "RequestCallback", },
+  ],
+
+  "operations": [
+    { "name": "open", "args": [ "string", "string", "optional boolean", "optional string", "optional string" ], "return": null, },
+    { "name": "send", "args": [ "optional string", ], "return": null, "ScriptState": true, },
+    { "name": "abort", "args": [], "return": null, },
+  ]
+}

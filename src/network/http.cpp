@@ -1,9 +1,57 @@
-#include "http.h"
+#include "network/http.h"
 
 #include <cstdio>
 #include <string>
 
 namespace net {
+
+std::string_view HttpMethodToString(HttpMethod method) {
+  switch (method) {
+    case HttpMethod::kGet:
+      return "GET";
+    case HttpMethod::kPost:
+      return "POST";
+    case HttpMethod::kPut:
+      return "PUT";
+    case HttpMethod::kDelete:
+      return "DELETE";
+    case HttpMethod::kPatch:
+      return "PATCH";
+    case HttpMethod::kHead:
+      return "HEAD";
+    case HttpMethod::kOptions:
+      return "OPTIONS";
+    case HttpMethod::kConnect:
+      return "CONNECT";
+    case HttpMethod::kTrace:
+      return "TRACE";
+  }
+  return "GET";
+}
+
+HttpMethod StringToHttpMethod(std::string_view method) {
+  net::HttpMethod met{net::HttpMethod::kGet};
+  if (method == "GET") {
+    met = net::HttpMethod::kGet;
+  } else if (method == "POST") {
+    met = net::HttpMethod::kPost;
+  } else if (method == "PUT") {
+    met = net::HttpMethod::kPut;
+  } else if (method == "DELETE") {
+    met = net::HttpMethod::kDelete;
+  } else if (method == "PATCH") {
+    met = net::HttpMethod::kPatch;
+  } else if (method == "HEAD") {
+    met = net::HttpMethod::kHead;
+  } else if (method == "OPTIONS") {
+    met = net::HttpMethod::kOptions;
+  } else if (method == "CONNECT") {
+    met = net::HttpMethod::kConnect;
+  } else if (method == "TRACE") {
+    met = net::HttpMethod::kTrace;
+  }
+  return met;
+}
 
 // ===========================================================================
 // JA3 字符串生成

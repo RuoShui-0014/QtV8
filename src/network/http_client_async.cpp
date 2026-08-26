@@ -1,14 +1,16 @@
-#include "http_client_async.h"
+#include "network/http_client_async.h"
+
+#include <uv.h>
 
 #include <atomic>
 #include <cstring>
-#include <map>
 #include <mutex>
 #include <string>
 
+#include "base/callback.h"
+#include "base/hash_map.h"
 #include "curl/curl.h"
 #include "spdlog/spdlog.h"
-#include "uv.h"
 
 namespace net {
 
@@ -37,7 +39,7 @@ struct RequestContext {
   curl_slist* curl_headers{nullptr};
 
   // TLS 回调状态
-  absl::AnyInvocable<int(void*, void*)> tls_callback;
+  base::Callback<int(void*, void*)> tls_callback;
 
   ~RequestContext() {
     if (curl_headers) {
@@ -142,10 +144,10 @@ struct AsyncHttpClient::Impl {
   std::mutex mutex_;
 
   // 活跃的请求
-  std::map<CURL*, std::unique_ptr<RequestContext>> requests_;
+  base::FlatHashMap<CURL*, std::unique_ptr<RequestContext>> requests_;
 
   // 活跃的 socket 轮询句柄
-  std::map<curl_socket_t, SocketContext*> sockets_;
+  base::FlatHashMap<curl_socket_t, SocketContext*> sockets_;
 
   // 定时器句柄 (用于 curl 超时)
   uv_timer_t timer_{};
@@ -166,11 +168,9 @@ struct AsyncHttpClient::Impl {
     // 设置 socket 回调
     curl_multi_setopt(multi_, CURLMOPT_SOCKETFUNCTION, &OnSocketCallback);
     curl_multi_setopt(multi_, CURLMOPT_SOCKETDATA, this);
-
     // 设置定时器回调
     curl_multi_setopt(multi_, CURLMOPT_TIMERFUNCTION, &OnTimerCallback);
     curl_multi_setopt(multi_, CURLMOPT_TIMERDATA, this);
-
     // 设置最大并发连接
     curl_multi_setopt(multi_, CURLMOPT_MAX_TOTAL_CONNECTIONS, 128L);
     curl_multi_setopt(multi_, CURLMOPT_MAX_HOST_CONNECTIONS, 32L);
@@ -179,7 +179,7 @@ struct AsyncHttpClient::Impl {
     // 管线和多路复用
     curl_multi_setopt(multi_, CURLMOPT_PIPELINING, CURLPIPE_MULTIPLEX);
 
-    SPDLOG_DEBUG("AsyncHttpClient initialized with libuv loop");
+    SPDLOG_TRACE("AsyncHttpClient initialized with libuv loop");
   }
 
   ~Impl() {
@@ -204,26 +204,26 @@ struct AsyncHttpClient::Impl {
       multi_ = nullptr;
     }
 
-    SPDLOG_DEBUG("AsyncHttpClient destroyed");
+    SPDLOG_TRACE("AsyncHttpClient destroyed");
   }
 
   // ===================================================================
   // 添加请求到 multi handle
   // ===================================================================
   RequestId AddRequest(HttpRequest req) {
-    auto ctx = std::make_unique<RequestContext>();
-    ctx->id = next_id_++;
+    auto request_context{std::make_unique<RequestContext>()};
+    request_context->id = next_id_++;
 
-    CURL* easy = curl_easy_init();
+    CURL* easy{curl_easy_init()};
     if (!easy) {
       SPDLOG_ERROR("Failed to create easy handle");
       return 0;
     }
-    ctx->easy = easy;
+    request_context->easy = easy;
 
     // ---- 配置 easy handle ----
     curl_easy_setopt(easy, CURLOPT_URL, req.url.c_str());
-    curl_easy_setopt(easy, CURLOPT_PRIVATE, ctx.get());
+    curl_easy_setopt(easy, CURLOPT_PRIVATE, request_context.get());
 
     // ---- 持久选项 (提升性能) ----
     // HTTP/2 优先
@@ -253,12 +253,14 @@ struct AsyncHttpClient::Impl {
       case HttpMethod::kPost:
         curl_easy_setopt(easy, CURLOPT_POST, 1L);
         curl_easy_setopt(easy, CURLOPT_POSTFIELDS, req.body.c_str());
-        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)req.body.size());
+        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE,
+                         static_cast<long>(req.body.size()));
         break;
       case HttpMethod::kPut:
         curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, "PUT");
         curl_easy_setopt(easy, CURLOPT_POSTFIELDS, req.body.c_str());
-        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)req.body.size());
+        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE,
+                         static_cast<long>(req.body.size()));
         break;
       case HttpMethod::kDelete:
         curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, "DELETE");
@@ -269,7 +271,8 @@ struct AsyncHttpClient::Impl {
       case HttpMethod::kPatch:
         curl_easy_setopt(easy, CURLOPT_CUSTOMREQUEST, "PATCH");
         curl_easy_setopt(easy, CURLOPT_POSTFIELDS, req.body.c_str());
-        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE, (long)req.body.size());
+        curl_easy_setopt(easy, CURLOPT_POSTFIELDSIZE,
+                         static_cast<long>(req.body.size()));
         break;
       default:
         break;
@@ -278,21 +281,23 @@ struct AsyncHttpClient::Impl {
     // 请求头
     for (const auto& [key, value] : req.headers.All()) {
       std::string header_str = key + ": " + value;
-      ctx->curl_headers =
-          curl_slist_append(ctx->curl_headers, header_str.c_str());
+      request_context->curl_headers =
+          curl_slist_append(request_context->curl_headers, header_str.c_str());
     }
-    if (ctx->curl_headers) {
-      curl_easy_setopt(easy, CURLOPT_HTTPHEADER, ctx->curl_headers);
+    if (request_context->curl_headers) {
+      curl_easy_setopt(easy, CURLOPT_HTTPHEADER, request_context->curl_headers);
     }
 
     curl_easy_setopt(easy, CURLOPT_USERAGENT, req.user_agent.c_str());
-    curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, (long)req.timeout_ms);
+    curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS,
+                     static_cast<long>(req.timeout_ms));
     curl_easy_setopt(easy, CURLOPT_CONNECTTIMEOUT_MS,
-                     (long)(req.timeout_ms / 2));
+                     static_cast<long>(req.timeout_ms / 2));
 
     if (req.follow_redirects) {
       curl_easy_setopt(easy, CURLOPT_FOLLOWLOCATION, 1L);
-      curl_easy_setopt(easy, CURLOPT_MAXREDIRS, (long)req.max_redirects);
+      curl_easy_setopt(easy, CURLOPT_MAXREDIRS,
+                       static_cast<long>(req.max_redirects));
     }
 
     if (req.verify_ssl) {
@@ -312,37 +317,38 @@ struct AsyncHttpClient::Impl {
 
     // TLS 指纹
     // if (req.tls_fingerprint_id > 0) {
-    //   ctx->tls_callback =
+    //   request_context->tls_callback =
     //       TlsFingerprintSimulator::GetCallback(req.tls_fingerprint_id);
     //   curl_easy_setopt(easy, CURLOPT_SSL_CTX_FUNCTION,
     //                    TlsFingerprintSimulator::OnSslCtxCallback);
-    //   curl_easy_setopt(easy, CURLOPT_SSL_CTX_DATA, &ctx->tls_callback);
+    //   curl_easy_setopt(easy, CURLOPT_SSL_CTX_DATA,
+    //                    &request_context->tls_callback);
     // }
 
     // 响应回调 — userdata 传 ctx 指针，支持流式回调
     curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, AsyncWriteCallback);
-    curl_easy_setopt(easy, CURLOPT_WRITEDATA, ctx.get());
+    curl_easy_setopt(easy, CURLOPT_WRITEDATA, request_context.get());
 
     curl_easy_setopt(easy, CURLOPT_HEADERFUNCTION, AsyncHeaderCallback);
-    curl_easy_setopt(easy, CURLOPT_HEADERDATA, ctx.get());
+    curl_easy_setopt(easy, CURLOPT_HEADERDATA, request_context.get());
 
     // 进度回调 (用于 onloadstart / onprogress 触发)
     curl_easy_setopt(easy, CURLOPT_NOPROGRESS, 0L);
     curl_easy_setopt(easy, CURLOPT_XFERINFOFUNCTION, AsyncXferInfoCallback);
-    curl_easy_setopt(easy, CURLOPT_XFERINFODATA, ctx.get());
+    curl_easy_setopt(easy, CURLOPT_XFERINFODATA, request_context.get());
 
     int add_result = curl_multi_add_handle(multi_, easy);
-    SPDLOG_DEBUG("Async request added: id={}, url={}, add_result={}", ctx->id,
-                 req.url, add_result);
+    SPDLOG_DEBUG("Async request added: id={}, url={}, add_result={}",
+                 request_context->id, req.url, add_result);
 
     // 所有 req 字段使用完后，最后再移入 ctx
-    ctx->request = std::move(req);
+    request_context->request = std::move(req);
 
     // 添加到 multi handle（此时 ctx 中已持有完整的 request）
-    RequestId id = ctx->id;
+    RequestId id = request_context->id;
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      requests_[easy] = std::move(ctx);
+      requests_[easy] = std::move(request_context);
     }
 
     return id;
@@ -353,10 +359,10 @@ struct AsyncHttpClient::Impl {
   // ===================================================================
   bool CancelRequest(RequestId id) {
     std::unique_ptr<RequestContext> ctx;
-    CURL* easy = nullptr;
+    CURL* easy{nullptr};
     {
       std::lock_guard<std::mutex> lock(mutex_);
-      for (auto it = requests_.begin(); it != requests_.end(); ++it) {
+      for (auto it{requests_.begin()}; it != requests_.end(); ++it) {
         RequestContext* rctx = static_cast<RequestContext*>(it->second.get());
         if (rctx->id == id) {
           easy = it->first;
@@ -395,8 +401,6 @@ struct AsyncHttpClient::Impl {
       CURL* easy = msg->easy_handle;
       CURLcode result = msg->data.result;
 
-      SPDLOG_DEBUG("Async request completed: result={}", (int)result);
-
       std::unique_ptr<RequestContext> ctx;
       {
         std::lock_guard<std::mutex> lock(mutex_);
@@ -415,7 +419,7 @@ struct AsyncHttpClient::Impl {
       FillResponse(ctx.get(), result);
 
       // ---- XHR 风格回调 (从 request 上读取) ----
-      auto& req = ctx->request;
+      auto& req{ctx->request};
 
       if (result == CURLE_OK && ctx->response.Ok()) {
         if (req.onload) {
@@ -439,6 +443,13 @@ struct AsyncHttpClient::Impl {
       if (req.onloadend) {
         req.onloadend();
       }
+
+      ctx->request.onabort = nullptr;
+      ctx->request.onerror = nullptr;
+      ctx->request.onload = nullptr;
+      ctx->request.onloadend = nullptr;
+      ctx->request.onprogress = nullptr;
+      ctx->request.ontimeout = nullptr;
     }
   }
 
@@ -495,7 +506,7 @@ struct AsyncHttpClient::Impl {
                               int what,
                               void* userp,
                               void* /*socketp*/) {
-    auto* impl = static_cast<Impl*>(userp);
+    auto* impl{static_cast<Impl*>(userp)};
 
     switch (what) {
       case CURL_POLL_IN:

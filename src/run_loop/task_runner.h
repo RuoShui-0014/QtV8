@@ -31,6 +31,8 @@ class BASE_EXPORT TaskRunner final
       const base::RefCounter<SequenceManager>& sequence_manager);
   ~TaskRunner();
 
+  uv_loop_t* GetHandle() const { return uv_loop_; }
+
   void PostTask(TaskLike auto task, const Priority priority);
   int64_t PostTimeoutTask(TaskLike auto task, uint64_t delay);
   int64_t PostIntervalTask(TaskLike auto task, uint64_t delay);

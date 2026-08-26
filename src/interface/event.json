@@ -5,7 +5,7 @@
     "name": "Event",
     "parent": null,
     "tag": 10,
-    "max_subclass_tag": 11,
+    "max_subclass_tag": 10,
   },
 
   "constructor": {

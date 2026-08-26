@@ -5,8 +5,6 @@
 
 namespace qtv8 {
 
-class V8Event;
-
 class Event final : public embd::ScriptWrappable {
   DEFINE_WRAPPERTYPEINFO();
 

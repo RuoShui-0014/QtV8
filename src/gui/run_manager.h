@@ -18,24 +18,9 @@ class InspectorAgent;
 class QtV8GUI;
 class QtConsoleDelegate;
 
-class ScriptTask : public v8::Task {
- public:
-  ScriptTask(v8::Isolate* isolate,
-             v8::Local<v8::Context> context,
-             const QString& source);
-  ~ScriptTask() override;
-
-  void Run() override;
-
- private:
-  v8::Isolate* isolate_;
-  v8::Global<v8::Context> context_;
-  QString source_;
-};
-
 class RunManager {
   base::RawPtr<QtV8GUI> gui_;
-  uv::RunLoop run_loop_;
+  base::RefCounter<uv::RunLoop> run_loop_;
   v8::Isolate* isolate_{};
   base::RefCounter<IsolateHandle> isolate_handle_;
   std::unique_ptr<QtConsoleDelegate> console_delegate_;

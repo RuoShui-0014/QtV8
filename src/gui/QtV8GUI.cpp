@@ -114,9 +114,9 @@ QtV8GUI::~QtV8GUI() {
   disconnect(ui_->btnClean, nullptr, this, nullptr);
   disconnect(ui_->btnDebug, nullptr, this, nullptr);
   disconnect(ui_->themeCombo, nullptr, this, nullptr);
-
   disconnect(timer_log_flush_.get(), &QTimer::timeout, this,
              &QtV8GUI::FlushLogs);
+
   timer_log_flush_->stop();
 }
 

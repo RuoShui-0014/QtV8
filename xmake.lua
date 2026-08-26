@@ -65,9 +65,9 @@ includes("src/run_loop")
 target("QtV8")
     -- Enable Qt auto-processing (moc/uic/rcc) for Qt6 Widgets app
     add_rules("qt.widgetapp_static")
-    if is_mode("release") then 
-        set_policy("windows.manifest.uac", "admin")
-    end 
+    -- if is_mode("release") then 
+    --     set_policy("windows.manifest.uac", "admin")
+    -- end 
 
     add_includedirs(
         "src",
@@ -76,8 +76,6 @@ target("QtV8")
     )
     add_files(
         "src/main.cpp",
-
-        -- gui
         "src/gui/QtV8GUI.cpp",
         "src/gui/QtV8GUI.h",
         "src/gui/QtV8GUI.ui",
@@ -90,8 +88,6 @@ target("QtV8")
         "src/gui/run_manager.h",
         "src/gui/qt_console_delegate.cpp",
         "src/gui/qt_console_delegate.h",
-
-        -- module
         "src/module/qt_platform.cpp",
         "src/module/qt_platform.h",
         "src/module/initializer.cpp",
@@ -173,3 +169,5 @@ target("QtV8")
         add_includedirs(path.join(qt_dir, "include/QtNetwork/6.9.1/QtNetwork"))
     end
 target_end()
+
+set_default("QtV8")

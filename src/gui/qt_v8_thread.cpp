@@ -16,7 +16,6 @@ QtV8Thread::~QtV8Thread() {
 }
 
 void QtV8Thread::run() {
-  run_manager_->Init();
   run_manager_->RunLoop();
 }
 

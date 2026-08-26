@@ -4,8 +4,8 @@
   "interface": {
     "name": "DriverLoader",
     "parent": null,
-    "tag": 12,
-    "max_subclass_tag": 13,
+    "tag": 11,
+    "max_subclass_tag": 11,
   },
 
   "constructor": {

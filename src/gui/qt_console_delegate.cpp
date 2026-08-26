@@ -18,7 +18,7 @@ void QtConsoleDelegate::Log(const v8::debug::ConsoleCallArguments& args,
                             const v8::debug::ConsoleContext&) {
   QString log{"> "};
   bool isFirst{true};
-  const v8::Local context{isolate_->GetCurrentContext()};
+  v8::Local context{isolate_->GetCurrentContext()};
   for (int i{0}; i < args.Length(); i++) {
     v8::HandleScope handle_scope{isolate_};
     v8::Local arg{args[i]};

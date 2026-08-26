@@ -8,33 +8,27 @@
 #include <atomic>
 
 #include "base/ref_counter.h"
+#include "embedder/inspector_agent.h"
 #include "embedder/v8_binding.h"
 #include "gui/QtV8GUI.h"
 #include "gui/qt_console_delegate.h"
-#include "inspector_agent.h"
 #include "interface/dao.h"
 #include "module/context_handle.h"
 #include "module/initializer.h"
 #include "module/isolate_handle.h"
+#include "run_loop/run_loop.h"
 #include "run_loop/task_runner.h"
-#include "script_state.h"
+#include "spdlog/spdlog.h"
 
 namespace qtv8 {
-
-ScriptTask::ScriptTask(v8::Isolate* isolate,
-                       const v8::Local<v8::Context> context,
-                       const QString& source)
-    : isolate_{isolate}, context_{isolate, context}, source_{source} {}
-
-ScriptTask::~ScriptTask() = default;
-
-void ScriptTask::Run() {}
 
 RunManager::RunManager(QtV8GUI* gui) : gui_{gui} {}
 
 RunManager::~RunManager() {}
 
 void RunManager::Init() {
+  run_loop_ = base::RefCounter<uv::RunLoop>{new uv::RunLoop{}};
+
   V8Initializer::SetV8Flag("--expose-gc");
   V8Initializer::SetV8Flag("--trace-gc");
 
@@ -54,35 +48,45 @@ void RunManager::End() {
   v8::debug::SetConsoleDelegate(isolate_, nullptr);
   console_delegate_.reset();
   isolate_handle_.reset();
+
+  run_loop_.Reset();
 }
 
 void RunManager::RunLoop() {
+  Init();
+
   v8::Locker locker{isolate_};
   v8::HandleScope handle_scope{isolate_};
   v8::Context::Scope context_scope{
       isolate_handle_->GetContextHandle()->GetContext()};
 
-  run_loop_.Run();
+  run_loop_->Run();
 
   End();
 }
 
 base::RefCounter<uv::TaskRunner> RunManager::GetTaskRunner() {
-  return run_loop_.GetDefaultTaskRunner();
+  if (!run_loop_) {
+    return {};
+  }
+  return run_loop_->GetDefaultTaskRunner();
 }
 
 base::RefCounter<uv::TaskRunner> RunManager::CreateTaskRunner() {
-  return run_loop_.CreateTaskRunner();
+  if (!run_loop_) {
+    return {};
+  }
+  return run_loop_->CreateTaskRunner();
 }
 
 void RunManager::EnableDebug() {
   if (!debug_.load(std::memory_order_acquire)) {
     debug_.store(true, std::memory_order_release);
-    run_loop_.GetDefaultTaskRunner()->PostTask(
+    GetTaskRunner()->PostTask(
         [this] {
           auto context{isolate_handle_->GetContextHandle()->GetContext()};
           inspector_agent_ = std::make_unique<embd::InspectorAgent>(
-              isolate_, context, run_loop_, 12345);
+              isolate_, context, *run_loop_.Get(), 12345);
         },
         uv::TaskRunner::kHigh);
   }
@@ -91,7 +95,7 @@ void RunManager::EnableDebug() {
 void RunManager::DisableDebug() {
   if (debug_.load(std::memory_order_acquire)) {
     debug_.store(false, std::memory_order_release);
-    run_loop_.GetDefaultTaskRunner()->PostTask(
+    GetTaskRunner()->PostTask(
         [this] {
           inspector_agent_.reset();
           v8::debug::SetConsoleDelegate(isolate_, console_delegate_.get());
@@ -117,8 +121,6 @@ QtV8GUI* RunManager::GetUI() const {
 }
 
 void RunManager::RunCode(const QString& code) {
-  auto task{std::make_unique<ScriptTask>(
-      isolate_, isolate_handle_->GetContextHandle()->GetContext(), code)};
   GetTaskRunner()->PostTask(
       [isolate{isolate_}, code{code}] {
         embd::ScriptState* script_state{
@@ -136,9 +138,10 @@ void RunManager::RunCode(const QString& code) {
         if (v8::Script::Compile(context, source, &script_origin)
                 .ToLocal(&script)) {
           if (script->Run(context).ToLocal(&result)) {
+            SPDLOG_INFO("script executor ok.");
           }
         }
-        if (try_catch.HasCaught()) {
+        if (try_catch.HasCaught() && try_catch.CanContinue()) {
           result = try_catch.Exception();
           try_catch.Reset();
         }
@@ -147,7 +150,10 @@ void RunManager::RunCode(const QString& code) {
 }
 
 void RunManager::Quit() {
-  run_loop_.Stop();
+  if (!run_loop_) {
+    return;
+  }
+  run_loop_->Stop();
 }
 
 }  // namespace qtv8

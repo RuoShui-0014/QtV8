@@ -7,23 +7,16 @@
 #include <vector>
 
 #include "base/callback.h"
-#include "base/config.h"
 
 namespace net {
 
-// ===========================================================================
-// 回调类型别名 (XMLHttpRequest 风格)
-// ===========================================================================
-struct HttpResponse;  // 前置声明
+struct HttpResponse;
 
 using ResponseCallback = base::Callback<void(const HttpResponse&)>;
 using DataCallback = base::Callback<void(const char* data, size_t size)>;
 using VoidCallback = base::Callback<void()>;
 using ErrorCallback = base::Callback<void(const std::string& error)>;
 
-// ===========================================================================
-// HTTP Method
-// ===========================================================================
 enum class HttpMethod : uint8_t {
   kGet = 0,
   kPost,
@@ -36,33 +29,10 @@ enum class HttpMethod : uint8_t {
   kTrace
 };
 
-inline std::string_view HttpMethodToString(HttpMethod method) {
-  switch (method) {
-    case HttpMethod::kGet:
-      return "GET";
-    case HttpMethod::kPost:
-      return "POST";
-    case HttpMethod::kPut:
-      return "PUT";
-    case HttpMethod::kDelete:
-      return "DELETE";
-    case HttpMethod::kPatch:
-      return "PATCH";
-    case HttpMethod::kHead:
-      return "HEAD";
-    case HttpMethod::kOptions:
-      return "OPTIONS";
-    case HttpMethod::kConnect:
-      return "CONNECT";
-    case HttpMethod::kTrace:
-      return "TRACE";
-  }
-  return "GET";
-}
+std::string_view HttpMethodToString(HttpMethod method);
 
-// ===========================================================================
-// HTTP Headers (multimap)
-// ===========================================================================
+HttpMethod StringToHttpMethod(std::string_view method);
+
 class HttpHeaders {
  public:
   using HeaderMap = std::multimap<std::string, std::string, std::less<>>;
@@ -103,9 +73,6 @@ class HttpHeaders {
   HeaderMap headers_;
 };
 
-// ===========================================================================
-// URL
-// ===========================================================================
 struct Url {
   std::string scheme;
   std::string host;
@@ -118,9 +85,6 @@ struct Url {
   [[nodiscard]] std::string ToString() const { return full; }
 };
 
-// ===========================================================================
-// HTTP Request
-// ===========================================================================
 struct HttpRequest {
   HttpMethod method{HttpMethod::kGet};
   std::string url;
@@ -161,9 +125,6 @@ struct HttpRequest {
   VoidCallback onloadend;    // 请求结束 (无论成功/失败)
 };
 
-// ===========================================================================
-// HTTP Response
-// ===========================================================================
 struct HttpResponse {
   int32_t status_code{0};
   std::string status_text;

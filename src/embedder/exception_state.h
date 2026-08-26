@@ -27,7 +27,7 @@ class BASE_EXPORT ExceptionState {
   ExceptionState& operator=(const ExceptionState&) = delete;
 
   // Throws a DOMException due to the given exception code.
-  void ThrowDOMException(DOMExceptionCode, const embd::String& message);
+  // void ThrowDOMException(DOMExceptionCode, const embd::String& message);
 
   // Throws a DOMException with SECURITY_ERR.
   void ThrowSecurityError(const embd::String& sanitized_message,
@@ -40,7 +40,7 @@ class BASE_EXPORT ExceptionState {
   // Throws WebAssembly Error object.
   void ThrowWasmCompileError(const embd::String& message);
 
-  void ThrowDOMException(DOMExceptionCode, const char* message);
+  // void ThrowDOMException(DOMExceptionCode, const char* message);
   void ThrowSecurityError(const char* sanitized_message,
                           const char* unsanitized_message = nullptr);
   void ThrowRangeError(const char* message);
