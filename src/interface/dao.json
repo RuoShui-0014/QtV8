@@ -13,7 +13,7 @@
   },
 
   "attributes": [
-    { "name": "dao", "readonly": true, "args": [], "return": "Dao", "kInstance": true }
+    { "name": "dao", "readonly": true, "return": "Dao", "kInstance": true }
   ],
 
   "operations": [

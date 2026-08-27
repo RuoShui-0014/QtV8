@@ -1,8 +1,8 @@
-
-interface Test: TParent {
+[testEx=Window]
+interface Test: Event {
     const double pi = 3.14159;
-    void foo();
+    void foo(string msg);
     [XAttr] attribute long baz;
     attribute string bar;
-    readonly attribute DOMString readonlyAttr;
+    readonly attribute string readonlyAttr;
 };

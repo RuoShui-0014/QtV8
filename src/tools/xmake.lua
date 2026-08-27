@@ -6,7 +6,7 @@ rule("json-gen-cpp")
 
         local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "json")
         local script_dir = path.join(os.projectdir(), "src/tools/json_gen_cpp")
-        local script_main = path.join(script_dir, "gen_json_binding.py")
+        local script_main = path.join(script_dir, "gen_cpp_binding.py")
         local script_deps = {
             script_main,
             path.join(script_dir, "code_template.py"),

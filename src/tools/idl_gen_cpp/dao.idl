@@ -1,0 +1,15 @@
+//namespace qtv8 {
+
+[ Global=Dao, Exposed=Dao ]
+interface Dao {
+    readonly attribute Dao dao;
+
+    [RaisesException] string atob();
+    [RaisesException] string btoa();
+    [CallWith=ScriptState] long setTimeout(TimerCallback handler, optional long timeout = 0, any... arguments);
+    void clearTimeout(optional long handle = 0);
+    [CallWith=ScriptState] long setInterval(TimerCallback handler, optional long timeout = 0, any... arguments);
+    void clearInterval(optional long handle = 0);
+};
+
+//};

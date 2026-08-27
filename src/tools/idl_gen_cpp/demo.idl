@@ -1,0 +1,13 @@
+enum MealType { "rice", "noodles", "other" };
+
+interface Kitchen {
+  constructor(DOMString name, optional long capacity = 0);
+  constructor();
+  void cook(DOMString dish, optional long count = 1);
+  void cook(long... items);
+  [ScriptState] attribute DOMString owner;
+  readonly attribute unsigned long long totalCooked;
+  static Kitchen createShared();
+  Promise<DOMString> fetchRecipe(DOMString url);
+  sequence<DOMString> getIngredients(optional boolean fresh = true);
+};
