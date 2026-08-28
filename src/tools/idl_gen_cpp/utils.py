@@ -8,30 +8,35 @@
 Counterpart of json_gen_cpp/utils.py: to_pascal_case / cleanup_spacing are
 kept with identical behavior so both tool chains format the same way;
 to_lowercase matches json_gen_cpp/gen_json_binding.py's algorithm.  The
-remaining helpers are shared by gen_cpp_source.py, gen_v8_binding.py and
-the combined gen_cpp_binding.py.
+remaining helpers are shared by gen_cpp_source.py and gen_cpp_binding.py.
 """
+
+from __future__ import annotations
 
 import glob
 import os
 import re
 import sys
 from pathlib import Path
+from typing import TYPE_CHECKING, List, Optional, Set, Tuple, Union
+
+if TYPE_CHECKING:
+  from idl_ast import AstNode, ConstNode, FileNode, InterfaceNode, KeyNode
 
 
-def to_pascal_case(s):
+def to_pascal_case(s: str) -> str:
   """Uppercase the first character (same as json_gen_cpp/utils.py)."""
   if not s:
     return s
   return s[0].upper() + s[1:]
 
 
-def cleanup_spacing(text):
+def cleanup_spacing(text: str) -> str:
   """Collapse runs of 3+ newlines into two (same as json_gen_cpp/utils.py)."""
   return re.sub(r'\n{3,}', '\n\n', text)
 
 
-def to_lowercase(class_name):
+def to_lowercase(class_name: str) -> str:
   """PascalCase -> snake_case (same algorithm as json_gen_cpp)."""
   result = []
   for i, ch in enumerate(class_name):
@@ -47,13 +52,13 @@ def to_lowercase(class_name):
   return ''.join(result)
 
 
-def _Indent(text, spaces=2):
+def _Indent(text: str, spaces: int = 2) -> str:
   """Indent every line of a multi-line block."""
   pad = ' ' * spaces
   return '\n'.join(pad + line if line else line for line in text.split('\n'))
 
 
-def _IndentBlock(text, spaces=2):
+def _IndentBlock(text: str, spaces: int = 2) -> str:
   """Indent a call block for templates that already indent the first line.
 
   Those templates place '{call_block}' after two spaces; a blank first line
@@ -63,12 +68,26 @@ def _IndentBlock(text, spaces=2):
   return '\n' + _Indent(text, spaces)
 
 
-def _HasExtAttr(node, name):
+def _GetExtAttrValue(node, name, default=None):
+    """返回 [name=value] 的值；无该属性返回 default。"""
+    for attr in node.ext_attributes:
+        if attr.name == name:
+            return attr.value if attr.value is not None else default
+    return default
+
+def _HasExtAttr(node: AstNode, name: str) -> bool:
   """True if the node carries a [Name] extended attribute."""
   return name in {attr.name for attr in node.ext_attributes}
 
+def _HasExtAttrToValue(node: AstNode, name: str, value: str|None) -> bool:
+  """True if the node carries a [Name] extended attribute."""
+  for attr in node.ext_attributes:
+    if attr.name == name and attr.value == value:
+      return True
+  return False
 
-def _CallWithArgs(node):
+
+def _CallWithArgs(node: AstNode) -> List[str]:
   """'embd::ScriptState* script_state, embd::ExceptionState& exception_state'
   prefix for [ScriptState] / [ExceptionState] members."""
   args = []
@@ -79,7 +98,7 @@ def _CallWithArgs(node):
   return args
 
 
-def _FormatConstLiteral(const):
+def _FormatConstLiteral(const: ConstNode) -> str:
   """C++ literal for a ConstNode value."""
   value = const.value
   if value is None:
@@ -89,13 +108,13 @@ def _FormatConstLiteral(const):
   return str(value)
 
 
-def _EnumItemName(item):
+def _EnumItemName(item: str) -> str:
   """'rice' -> 'kRice' (sanitized C++ identifier)."""
   clean = ''.join(ch for ch in item if ch.isalnum() or ch == '_')
   return 'k' + to_pascal_case(clean) if clean else 'kEmpty'
 
 
-def _CollectInterfaceDependencies(iface):
+def _CollectInterfaceDependencies(iface: InterfaceNode) -> Set[str]:
   """Typeref names referenced by an interface (attrs/ops/ctors/inherit)."""
   from type_map import CollectDependencies
   deps = set()
@@ -113,7 +132,7 @@ def _CollectInterfaceDependencies(iface):
   return deps
 
 
-def _DictionaryDefault(key):
+def _DictionaryDefault(key: KeyNode) -> str:
   """C++ default initializer for a dictionary key, or ''."""
   default = key.default
   if default is None or default.value is None:
@@ -130,7 +149,7 @@ def _DictionaryDefault(key):
   return ''  # sequence/dictionary/null defaults: leave default-constructed.
 
 
-def WriteOutput(out_dir, name, code, dry_run):
+def WriteOutput(out_dir: Path, name: str, code: str, dry_run: bool) -> None:
   """Write one generated file (or print it in dry-run mode)."""
   if dry_run:
     print('=== Would write: %s ===' % name)
@@ -141,7 +160,9 @@ def WriteOutput(out_dir, name, code, dry_run):
     print('Wrote %s' % (out_dir / name))
 
 
-def ParseIDLFiles(input_path):
+def ParseIDLFiles(
+    input_path: Union[str, Path]) -> Tuple[List[Path], List[Tuple[Path, FileNode]],
+                                           Set[str]]:
   """Parse .idl file(s) or a directory.
 
   Returns (idl_files, parsed, interface_names):

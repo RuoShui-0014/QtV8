@@ -105,7 +105,7 @@ class IDLLexer(object):
       'unrestricted': 'UNRESTRICTED',
       'unsigned': 'UNSIGNED',
       'USVString': 'USVSTRING',
-      'void': 'VOID'
+      'void': 'VOID',
   }
 
   # Token definitions

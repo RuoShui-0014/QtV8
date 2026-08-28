@@ -1,5 +1,6 @@
 enum MealType { "rice", "noodles", "other" };
 
+[LegacyNoInterfaceObject]
 interface Kitchen {
   constructor(DOMString name, optional long capacity = 0);
   constructor();

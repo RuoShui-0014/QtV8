@@ -34,13 +34,13 @@ class Dao final : public embd::ScriptWrappable {
                      uint64_t timeout = 0,
                      const std::vector<embd::ScriptValue>& args =
                          std::vector<embd::ScriptValue>());
-  void ClearTimeout(embd::ScriptState* script_state, int64_t id = -1);
+  void ClearTimeout(embd::ScriptState* script_state, int64_t id = 0);
   int64_t SetInterval(embd::ScriptState* script_state,
                       TimerCallback* handler,
                       uint64_t interval = 0,
                       const std::vector<embd::ScriptValue>& args =
                           std::vector<embd::ScriptValue>());
-  void ClearInterval(embd::ScriptState* script_state, int64_t id = -1);
+  void ClearInterval(embd::ScriptState* script_state, int64_t id = 0);
 
   void Trace(cppgc::Visitor* visitor) const override;
 
