@@ -15,6 +15,23 @@ g_name_map = {}
 #   {目标接口名: [(接口名, class_name), ...]}
 g_exposed_constructs = {}
 
+# 缓存中保留给接口信息的键（普通接口名不会使用这些前缀）。
+INFO_FILES = "__files__"
+
+def _json_file_snapshot(root_dir: Path) -> dict:
+    """参与收集的 .json 文件快照: {相对路径: mtime}。
+
+    用于缓存失效检测：新增 / 修改 / **删除** 任一 .json 文件都会改变快照，
+    从而触发缓存重建（纯 mtime 比较无法发现被删除的文件）。
+    """
+    snapshot = {}
+    for json_file in sorted(root_dir.rglob("*.json")):
+        try:
+            snapshot[str(json_file.relative_to(root_dir))] = json_file.stat().st_mtime
+        except OSError:
+            pass
+    return snapshot
+
 def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
     global g_name_map, g_exposed_constructs
 
@@ -23,16 +40,11 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
     # ── 尝试从缓存加载 ──
     if cache_file.exists():
         try:
-            cache_mtime = cache_file.stat().st_mtime
-            needs_rebuild = False
-            for json_file in root_dir.rglob("*.json"):
-                if json_file.stat().st_mtime > cache_mtime:
-                    needs_rebuild = True
-                    break
-            if not needs_rebuild:
-                with open(cache_file, "r", encoding="utf-8") as f:
-                    data = json.load(f)
-                needs_rebuild = "__exposed_constructs__" not in data  # 旧格式缓存: 重建
+            with open(cache_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            # 旧格式缓存（无暴露信息或文件快照）：重建。
+            needs_rebuild = ("__exposed_constructs__" not in data
+                             or data.get(INFO_FILES) != _json_file_snapshot(root_dir))
             if not needs_rebuild:
                 g_exposed_constructs = data.get("__exposed_constructs__", {})
                 g_name_map = {k: v for k, v in data.items()
@@ -97,6 +109,7 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
         data["__exposed_constructs__"] = {
             target: [list(pair) for pair in pairs]
             for target, pairs in g_exposed_constructs.items()}
+        data[INFO_FILES] = _json_file_snapshot(root_dir)
         with open(tmp_file, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
         tmp_file.replace(cache_file)

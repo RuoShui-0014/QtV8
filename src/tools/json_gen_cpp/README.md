@@ -8,31 +8,30 @@
 
 每个 Web 接口由两部分组成：
 
-1. **接口类**（如 `Window`、`Node`）—— 继承 `embd::ScriptWrappable` 的 C++ 类，
+1. **接口类**（如 `Dao`、`Event`）—— 继承 `embd::ScriptWrappable` 的 C++ 类，
    业务逻辑（`GetXxx()` / `SetXxx()` / 方法体）由你手写；
-2. **V8 桥接层**（`V8Window`、`V8Node`）—— 负责 JS ↔ C++ 的参数转换、异常处理与调用，
+2. **V8 桥接层**（`V8Dao`、`V8Event`）—— 负责 JS ↔ C++ 的参数转换、异常处理与调用，
    由本工具链自动生成。
 
 ## 工具链
 
 ```
-JSON 定义文件 ──→ gen_cpp_source.py ──────→ C++ 接口类骨架 ({name}.h/.cpp)
-              ──→ gen_json_binding.py ─────→ V8 桥接代码 (v8_{name}.h/.cpp)
-              ──→ gen_optional_overloads.py → 可选参数重载头 (core_optional_overloads.h)
+JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{name}.h/.cpp) + struct 字典类
+              ──→ gen_cpp_source.py  ──→ C++ 接口类骨架 ({name}.h/.cpp)
 ```
 
 本目录（`src/tools/json_gen_cpp/`）文件一览：
 
 | 文件 | 作用 |
 |---|---|
-| `gen_json_binding.py` | **主生成器**：`*.json` → `v8_{name}.h/.cpp`（构建时由 xmake 自动调用） |
+| `gen_cpp_binding.py` | **主生成器**：`*.json` → `v8_{name}.h/.cpp`（V8 桥接）+ struct → `{name_lower}.h/.cpp`（DictionaryBase 子类）；构建时由 xmake 自动调用 |
 | `gen_cpp_source.py` | `*.json` → 接口类骨架 `{name}.h/.cpp`（空实现，供手写填充） |
-| `gen_optional_overloads.py` | 扫描含可选参数的接口，生成便捷重载头 `core_optional_overloads.h` |
 | `code_template.py` | V8 桥接层 `.h/.cpp` 的代码模板 |
 | `type_map.py` | JSON/IDL 类型 ↔ C++ 类型映射与复合类型解析 |
+| `utils.py` | 命名转换、缩进等共享辅助 |
 | `json5/` | 内置 json5 解析器（支持注释、尾部逗号） |
 
-> JSON 格式化工具 `format_json.py` 位于 `src/tools/`（本目录的上层）。
+> 主生成器原名为 `gen_json_binding.py`，已改名为 `gen_cpp_binding.py`（与 idl 工具链对齐）。
 
 ## 类型映射 (JSON/IDL ↔ C++)
 
@@ -66,28 +65,29 @@ JSON 定义文件 ──→ gen_cpp_source.py ──────→ C++ 接口�
 
 ## JSON 结构说明
 
-JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `test.json`、`window.json` 为参考：
+JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src/interface/` 下的
+`dao.json`、`event.json` 为参考：
 
 ```json5
 {
   // ── 命名空间（生成代码所在的 C++ 命名空间） ──
-  "namespace": "dweb",
+  "namespace": "qtv8",
 
   // ── 接口定义 ──
   "interface": {
-    "name": "Window",               // 接口名（PascalCase）
-    "class_name": "DOMWindow",      // 如果一个接口有多个类可实现，为防止c++类名冲突则使用该字段
-    "parent": "WindowProperties",   // 父类名，无父类为 null
-    "tag": 461,                     // 类型标签（v8::CppHeapPointerTag）
-    "max_subclass_tag": 461,        // 最大子类标签
-    // "LegacyNoInterfaceObject": true,   // [可选] 不暴露为可构造对象，并删除原型上的 constructor
+    "name": "Dao",               // 接口名（PascalCase）
+    "class_name": "Dao",         // [可选] C++ 类名，缺省用 name（多类实现同一接口时防冲突）
+    "parent": null,              // 父类名，无父类为 null
+    "tag": 13,                   // 类型标签（v8::CppHeapPointerTag）
+    "max_subclass_tag": 13,      // 最大子类标签
+    // "LegacyNoInterfaceObject": true,  // [可选] 不生成构造函数回调；其 "Exposed" 失效
+    "Exposed": [ "Dao" ],        // [可选] 该接口暴露到名为 "Dao" 的接口上（可多个/字符串）
   },
 
   // ── 构造器 ──
   "constructor": {
     "args": [ "string", "optional uint32" ],
     // 参数类型列表。以 "optional " 前缀标识可选参数，所有可选参数必须位于必选参数之后。
-    // 示例: "string" → 必选; "optional uint32" → 可选; "optional long long" → 可选多词类型
 
     "Illegal": true,          // [可选] 构造函数不可调用，JS new Xxx() 抛 "Illegal constructor"
     "ExceptionState": true,   // [可选] C++ Create() 需传入 embd::ExceptionState& 参数
@@ -97,11 +97,10 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
   // ── 数据结构体（每个 struct 会额外生成独立的 {struct_lower}.h/.cpp） ──
   "structs": [
     {
-      "name": "Result",
+      "name": "HttpResponse",
       "fields": [
-        { "name": "url",          "type": "string", "default_value": "" },
-        { "name": "path",         "type": "string", "default_value": "" },
-        { "name": "status_code",  "type": "uint32", "default_value": 200 },
+        { "name": "status_code",  "type": "int32",  "default_value": "" },
+        { "name": "body",         "type": "string", "default_value": "" },
       ]
     }
   ],
@@ -113,11 +112,9 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
 
   // ── 属性访问器 (getter/setter) ──
   "attributes": [
-    // 只读属性，返回 Window 类型，定义在实例上
-    { "name": "window", "readonly": true, "return": "Window", "kInstance": true },
-    // 读写属性，返回 string 类型，定义在实例上
-    { "name": "name", "rename": "name_", "readonly": false, "return": "string", "kInstance": true },
-    // "rename": "name_" 原来的 c++ 名可能与某些宏冲突，则用 rename 来重新定义函数名，js 层函数名仍为 name, c++ 中需要实现为 GetName_ 或 SetName_
+    { "name": "dao", "readonly": true, "return": "Dao", "kInstance": true },
+    // "rename": "name_" 原来的 c++ 名可能与某些宏冲突，则用 rename 来重新定义函数名，
+    //            js 层函数名仍为 name, c++ 中需要实现为 GetName_ 或 SetName_
     // 附加修饰符:
     //   "ExceptionState": true    —— getter/setter 都注入 embd::ExceptionState&
     //   "ScriptState": true       —— getter/setter 都注入 embd::ScriptState*
@@ -130,26 +127,11 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
     { "name": "atob", "args": [ "string" ], "return": "string", "ExceptionState": true, "kInstance": true },
     {
       "name": "setTimeout",
-      // 回调参数类型（如 "TimerCallback" 或 "function<OnCallback>"）
-      // 对应的回调类需继承 embd::CallbackFunctionBase，且构造函数唯一、参数为 v8::Local<v8::Object>
       "args": [ "TimerCallback", "optional uint64", "..." ],
-      // ... 表示后面的参数个数和类型不确定，对应 c++ 绑定类型为 std::vector<embd::ScriptValue>
+      // "..." 表示后面的参数个数和类型不确定，对应 c++ 绑定类型为 std::vector<embd::ScriptValue>
       "return": "int64",
       "kInstance": true,
       "ScriptState": true,
-    },
-    {
-      "name": "toJson",     // 绑定的 c++ 函数名为 ToJson
-      "rename": "reToJson", // 原来的 c++ 名可能与某些宏冲突，则用 rename 来重新定义函数名，js 层函数名仍为 toJson, c++ 中需要实现为 ReToJson.
-      "args": [ "Params", "array<any>", "promise<undefined>", "function<OnCallback>", "optional Result" ],
-      "return": "promise<undefined>",
-      "ExceptionState": true,
-      // 表示该函数为静态函数，对应c++中应实现名为 StaticToJson 的类静态函数
-      "static": true,
-      // 在实例对象、原型对象、构造函数对象中都定义
-      "kInstance": true,
-      "kPrototype": true,
-      "kInterface": true,
     },
   ],
 
@@ -157,19 +139,36 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
   // 注意：key 为复数 "handlers"；type 为 "string" 时生成 Named* 回调，
   // type 为数值类型（uint32 等）时生成 Indexed* 回调
   "handlers": [
-    { "name": "getter",     "type": "string", "return": "string", },
-    { "name": "setter",     "type": "uint32", "arg": "Event", "return": "Event", },
-    { "name": "query",      "type": "string", },
-    { "name": "deleter",    "type": "uint32", "return": "Event", },
-    { "name": "enumerator", "type": "string", },
-    { "name": "definer",    "type": "uint32", },
-    { "name": "descriptor", "type": "string", },
+    { "name": "getter", "type": "string", "return": "string", },
+    { "name": "setter", "type": "uint32", "arg": "Event", "return": "Event", },
   ]
 }
 ```
 
-> 说明：旧的单数形式 `"handler": [{ "name": "getter", "args": [...] }]`（如 `window.json`）
-> 不会被解析，请使用上面的 `handlers` 复数格式。
+> 说明：旧的单数形式 `"handler": [{ "name": "getter", "args": [...] }]` 不会被解析，
+> 请使用上面的 `handlers` 复数格式。
+> 旧的 `"exposed_constructs"` 字段已被接口级 `"Exposed"` 规则替代（见下节），
+> 该字段保留读取但不再用于生成。
+
+## 接口暴露（"Exposed" 规则）
+
+与 idl 工具链的 `[Exposed=...]` 扩展属性对应，json 的接口级 `"Exposed"` 规则声明
+**该接口要暴露到哪个接口上**，生成器自动收集并为目标接口生成暴露代码：
+
+```json5
+"interface": {
+  "name": "Event",
+  "Exposed": [ "Dao" ],   // 字符串或数组；目标为任意接口名
+}
+```
+
+- `--gen-info-file` 收集时自动汇总：`__exposed_constructs__: {"Dao": [["Dao","Dao"], ["Event","Event"], ...]}`
+- 目标接口（如 Dao）生成时自动产出：
+  `{Type}ExposedConstructCallback`、`exposedConstructs[]` 配置、
+  `embd::InstallExposedConstructs(...)` 调用，以及依赖头 `#include "v8_{type}.h"`；
+- **暴露目标不要求是全局对象**（无需 Global 声明），任意接口名即可；
+- 接口带 `"LegacyNoInterfaceObject": true` 时**没有构造函数，其 `"Exposed"` 失效**
+  （不作为暴露源收集，与 idl 侧 `[LegacyNoInterfaceObject]` 语义一致）。
 
 ## 字段修饰符说明
 
@@ -178,7 +177,7 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
 
 | 修饰符 | 适用对象 | 说明 |
 |---|---|---|
-| `kInstance` | attributes / operations / constants / exposed_constructs | 定义在实例对象上 |
+| `kInstance` | attributes / operations / constants | 定义在实例对象上 |
 | `kPrototype` | attributes / operations / constants | 定义在原型对象上 |
 | `kInterface` | attributes / operations / constants | 定义在构造函数对象上；operation 生成 `static` 方法 |
 | `Illegal` | constructor | 构造函数不可调用，抛 "Illegal constructor" |
@@ -188,11 +187,11 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
 | `GetCallWith` | attributes | 仅 getter 注入 `ScriptState` / `ExceptionState` |
 | `SetCallWith` | attributes | 仅 setter 注入 `ScriptState` / `ExceptionState` |
 | `readonly` | attributes | 只读属性（不生成 setter） |
-| `LegacyNoInterfaceObject` | interface | 不生成 `Create()` 工厂；原型上删除 `constructor`；不作为可构造对象暴露 |
+| `LegacyNoInterfaceObject` | interface | 不生成构造函数回调；其 `"Exposed"` 失效（不暴露到任何目标） |
+| `Exposed` | interface | 暴露到目标接口（自动收集生成暴露代码） |
 
 > 说明：`ScriptState` / `ExceptionState` 与 `GetCallWith` / `SetCallWith` 同时存在时，
 > 布尔形式的 `ScriptState` / `ExceptionState` 优先。
-> `test.json` 中的 `CachedAttribute` 为保留字段，当前生成器尚未处理。
 
 ## 参数类型规则
 
@@ -207,26 +206,26 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
 ### 1. 生成 V8 桥接代码（主生成器）
 
 ```bash
-python gen_json_binding.py <input> [--output-dir <dir>] [--dry-run]
+python gen_cpp_binding.py --input <file.json> --root-dir <dir> --output-dir <dir> [--gen-info-file] [--dry-run]
 ```
 
-- `<input>` 可以是单个 `.json` 文件，也可以是目录（递归扫描目录下所有 `*.json`）
-- `--root-dir` 为 json 接口根目录。未指定抛异常
-- 指定 `--output-dir` 时，`v8_` 头文件使用裸文件名（供构建目录解析），接口名→文件名映射缓存 `interface_name_map.json` 写入该目录。未指定抛异常
-- `--dry-run` 只打印生成代码，不写入文件
+- `--input`：单个 `.json` 文件
+- `--root-dir`：json 接口根目录（扫描所有 `.json` 建立接口映射与暴露关系）。未指定抛异常
+- `--output-dir`：生成目录（`v8_` 头文件使用裸文件名，供构建目录解析）。未指定抛异常
+- `--gen-info-file`：只收集信息不生成代码（见下方工作流）
+
+**推荐工作流**（一个 .json 调用一次生成，避免每次重复扫描全部文件）：
 
 ```bash
-# 生成单个接口
-python gen_json_binding.py src/core/dom/node.json --root-dir src/core --output-dir build/gen/v8_bindings
-# 生成到构建目录（与 xmake 行为一致）
-python gen_json_binding.py src/core  --root-dir src/core --output-dir build/gen/v8_bindings
-# 预览
-python gen_json_binding.py src/core/window.json --dry-run  --root-dir src/core --output-dir build/gen/v8_bindings
+# 1. 一次性收集所有 .json 的接口信息（接口映射 + 暴露关系），写入 interface_name_map.json
+python gen_cpp_binding.py --root-dir src/interface --gen-info-file --output-dir build/gen/v8_bindings
+
+# 2. 每个 .json 单独生成（从缓存读取跨文件信息，只解析当前文件）
+python gen_cpp_binding.py --input src/interface/dao.json --root-dir src/interface --output-dir build/gen/v8_bindings
+python gen_cpp_binding.py --input src/interface/event.json --root-dir src/interface --output-dir build/gen/v8_bindings
 ```
 
 生成文件：`v8_{name_lower}.h`、`v8_{name_lower}.cpp`，以及每个 struct 对应的 `{struct_lower}.h/.cpp`。
-接口名 → 文件名（小写）映射自动扫描 `src/core` 下所有 `.json` 建立，缓存于构建目录的 `gen/.../interface_name_map.json`；
-不在映射中的名字回退到 PascalCase → snake_case 算法转换。
 
 ### 2. 生成 C++ 接口类骨架
 
@@ -238,37 +237,46 @@ python gen_cpp_source.py --input <dir> --type-map <interface_name_map.json> [--d
 接口类头文件与实现文件（`{name_lower}.h` / `{name_lower}.cpp`），方法体为空实现，供后续手写填充。
 `--type-map` 指定接口名映射文件（同时用于解析跨文件依赖头）。
 
-### 3. 生成可选参数重载头
-
-```bash
-python gen_optional_overloads.py [--core-dir src/core] [--output core_optional_overloads.h] [--dry-run]
-```
-
-扫描 `src/core` 下所有 `.json`，为含可选参数的构造函数/方法生成便捷内联重载，
-合并输出为一个头文件（默认 `core_optional_overloads.h`）。
-
-### 4. 格式化 JSON
+### 3. 格式化 JSON
 
 ```bash
 python format_json.py [<file_or_dir> ...] [--dry-run] [--verbose]
 ```
 
 将 JSON 统一为 test.json 风格：尾部逗号、简单对象/数组内联为一行、复杂对象多行 2 空格缩进。
-默认处理 `src/core` 目录，可指定多个文件或目录。
+默认处理 `src/core` 目录，可指定多个文件或目录（工具位于 `src/tools/format_json.py`）。
+
+## 接口信息缓存（interface_name_map.json）
+
+`--gen-info-file` 生成的 `interface_name_map.json` 除接口名 → 文件信息映射外，还包含
+保留键（普通接口名不会使用 `__` 前缀）：
+
+| 键 | 内容 |
+|---|---|
+| `__exposed_constructs__` | 暴露关系 `{目标接口名: [[接口名, class_name], ...]}` |
+| `__files__` | 参与收集的 `.json` 文件快照 `{相对路径: mtime}` |
+
+缓存失效检测基于**文件快照对比**：新增 / 修改 / **删除** 任一 `.json` 文件都会改变快照，
+触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存（无保留键）自动重建。
 
 ## xmake 集成
 
-`src/core/xmake.lua` 中 `webcore` 目标通过 `on_config` 钩子自动生成 V8 桥接代码：
+`src/interface/xmake.lua` 中 `interface` 目标通过 `add_rules("json-gen-cpp")`
+（规则定义于 `src/tools/xmake.lua`）在 `on_config` 钩子自动生成 V8 桥接代码：
 
-- 扫描 `src/core/**/*.json`
-- 对每个 JSON 调用 `gen_json_binding.py <file> --output-dir <builddir>/gen/v8_bindings`
-- 仅在 JSON 或生成脚本（`gen_json_binding.py` / `code_template.py` / `type_map.py`）更新后增量重新生成
-- 生成的 `v8_*.cpp` 自动加入编译目标，`gen/v8_bindings` 加入 include 路径
-- `on_clean` 时清空 `gen/v8_bindings` 目录
+- 先执行 `gen_cpp_binding.py --gen-info-file` 收集全部接口信息
+- 对每个 `.json` 增量生成：源文件缺失、**任一 .json 变更**（含跨文件的暴露关系，
+  通过 `interface_name_map.json` 的 mtime 判断）或生成脚本更新时重新生成
+- 生成的 `v8_*.cpp` 自动加入编译目标，`gen/.../rules/v8/json` 加入 include 路径
+- `on_clean` 时清空生成目录
 
 ```bash
-xmake build webcore
+xmake build interface
 ```
+
+> 增量检测说明：修改任意一个 .json（如 `event.json` 的 `LegacyNoInterfaceObject`）
+> 会导致 `interface_name_map.json` 重建（mtime 变新），因此暴露关系受影响的其他
+> 接口（如 `v8_dao.cpp`）也会重新生成，避免编译缓存下残留陈旧暴露代码。
 
 ## 生成产物说明
 
@@ -286,17 +294,19 @@ xmake build webcore
 - 方法回调（必选参数检查 `embd::CheckRequireArgs`、可选参数 `embd::CheckOptionArg`）
 - 构造函数回调（`{Name}ConstructCallback`）
 - 拦截器回调（Named / Indexed）
-- `InstallInterfaceTemplate` 中安装常量、属性、方法、暴露构造函数
+- `InstallInterfaceTemplate` 中安装常量、属性、方法，以及 **`Exposed` 规则自动收集的
+  暴露接口**（`exposedConstructs[]` + `embd::InstallExposedConstructs`）
 - 自动处理 Windows 宏冲突（如 `GetMessage` / `SetPort` 等，生成 `#undef` 保护块）
 
 ## 新增接口工作流
 
-1. 编写 `src/core/xxx/xxx.json`（可参考 `window.json` / `test.json`）
+1. 编写 `src/interface/xxx.json`（可参考 `dao.json` / `event.json`）
 2. 运行 `gen_cpp_source.py` 生成接口类骨架，或手写 `xxx.h/.cpp`（继承 `embd::ScriptWrappable`）
 3. 在接口类中实现 `Create()`、`GetXxx()` / `SetXxx()`、方法体
-4. 如需从 JS 全局构造，在 `window.json` 的 `exposed_constructs` 中登记新接口
-5. 重新构建，xmake 自动生成并编译 V8 桥接代码：
+4. 需要暴露到某接口（如全局对象 Dao）时，在接口定义中加 `"Exposed": ["Dao"]`
+   （暴露到任意接口均可用此规则；`LegacyNoInterfaceObject` 接口的 Exposed 失效）
+5. 重新构建，xmake 自动收集信息并增量生成：
 
    ```bash
-   xmake build webcore
+   xmake build interface
    ```

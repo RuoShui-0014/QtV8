@@ -621,6 +621,21 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
 g_name_map = {}
 
 
+def _idl_file_snapshot(root_dir: Path) -> dict:
+  """参与收集的 .idl 文件快照: {相对路径: mtime}。
+
+  用于缓存失效检测：新增 / 修改 / **删除** 任一 .idl 文件都会改变快照，
+  从而触发缓存重建（纯 mtime 比较无法发现被删除的文件）。
+  """
+  snapshot = {}
+  for idl_file in sorted(root_dir.rglob('*.idl')):
+    try:
+      snapshot[str(idl_file.relative_to(root_dir))] = idl_file.stat().st_mtime
+    except OSError:
+      pass
+  return snapshot
+
+
 def build_name_map(root_dir: Path, out_dir: Path) -> dict:
   """扫描 .idl 文件，建立接口名 -> 文件信息映射（同 json_gen_cpp）。
 
@@ -632,6 +647,9 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
   objects ([Global=...]) and the exposed constructs ([Exposed=...]), under
   the reserved keys in _INFO_KEYS.  Per-file generations can then load this
   info with load_interface_info() without re-parsing every .idl file.
+
+  The cache also records the .idl file snapshot (INFO_FILES) so that
+  adding / modifying / deleting any .idl file invalidates the cache.
   """
   global g_name_map
 
@@ -640,12 +658,9 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
     try:
       with open(cache_file, 'r', encoding='utf-8') as f:
         data = json.load(f)
-      needs_rebuild = INFO_INTERFACE_NAMES not in data  # 旧格式缓存：重建
-      if not needs_rebuild:
-        for idl_file in sorted(root_dir.rglob('*.idl')):
-          if idl_file.stat().st_mtime > cache_file.stat().st_mtime:
-            needs_rebuild = True
-            break
+      # 旧格式缓存（无接口信息或文件快照）：重建。
+      needs_rebuild = (INFO_INTERFACE_NAMES not in data
+                       or data.get(INFO_FILES) != _idl_file_snapshot(root_dir))
       if not needs_rebuild:
         for key in _INFO_KEYS:
           data.pop(key, None)
@@ -688,6 +703,7 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
     data[INFO_EXPOSED_CONSTRUCTS] = {
         target: [list(pair) for pair in pairs]
         for target, pairs in exposed_constructs.items()}
+    data[INFO_FILES] = _idl_file_snapshot(root_dir)
     with open(tmp_file, 'w', encoding='utf-8') as f:
       json.dump(data, f, ensure_ascii=False, indent=2)
     tmp_file.replace(cache_file)
@@ -700,7 +716,9 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
 INFO_INTERFACE_NAMES = '__interface_names__'
 INFO_GLOBAL_NAMES = '__global_names__'
 INFO_EXPOSED_CONSTRUCTS = '__exposed_constructs__'
-_INFO_KEYS = (INFO_INTERFACE_NAMES, INFO_GLOBAL_NAMES, INFO_EXPOSED_CONSTRUCTS)
+INFO_FILES = '__files__'
+_INFO_KEYS = (INFO_INTERFACE_NAMES, INFO_GLOBAL_NAMES, INFO_EXPOSED_CONSTRUCTS,
+              INFO_FILES)
 
 
 def load_interface_info(out_dir: Path):

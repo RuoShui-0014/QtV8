@@ -37,11 +37,9 @@ from idl_parser.idl_parser import IDLParser, ParseFile
 
 
 def _CorpusFiles():
-  """All .idl files exercised by the parser tests plus the test/ fixture."""
-  files = [os.path.join(TOOL_DIR, 'test', 'test.idl')]
-  files.extend(sorted(glob.glob(os.path.join(TOOL_DIR, 'idl_parser',
-                                             'test_parser', '*_web.idl'))))
-  return files
+  """All .idl files exercised by the parser tests."""
+  return sorted(glob.glob(os.path.join(TOOL_DIR, 'idl_parser',
+                                       'test_parser', '*_web.idl')))
 
 
 def _ParseAll(parser):
@@ -239,12 +237,26 @@ class TestMemberDerivation(unittest.TestCase):
 
 
 class TestSemanticAccessors(unittest.TestCase):
+  """Semantic accessors on a self-contained inline interface."""
+
+  # Inline copy of the former test.idl fixture.
+  TEST_IDL = """[
+    Exposed=Dao
+]
+interface Test: Event {
+    const double pi = 3.14159;
+    void foo(string msg);
+    [XAttr] attribute long baz;
+    attribute string bar;
+    readonly attribute string readonlyAttr;
+};
+"""
 
   def setUp(self):
     self.parser = IDLParser(IDLLexer(), mute_error=True)
 
   def _ParseTest(self):
-    filenode = ParseFile(self.parser, os.path.join(TOOL_DIR, 'test', 'test.idl'))
+    filenode = self.parser.ParseText('test.idl', self.TEST_IDL)
     return idl_node_to_ast(filenode)
 
   def testInterfaceAccessors(self):
