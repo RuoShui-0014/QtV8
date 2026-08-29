@@ -6,6 +6,7 @@
     "parent": null,
     "tag": 12,
     "max_subclass_tag": 12,
+    "Exposed": [ "Dao" ],
   },
 
   "structs": [

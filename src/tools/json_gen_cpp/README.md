@@ -80,7 +80,7 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
     "parent": "WindowProperties",   // 父类名，无父类为 null
     "tag": 461,                     // 类型标签（v8::CppHeapPointerTag）
     "max_subclass_tag": 461,        // 最大子类标签
-    // "NoInterfaceObject": true,   // [可选] 不暴露为可构造对象，并删除原型上的 constructor
+    // "LegacyNoInterfaceObject": true,   // [可选] 不暴露为可构造对象，并删除原型上的 constructor
   },
 
   // ── 构造器 ──
@@ -153,12 +153,6 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
     },
   ],
 
-  // ── 暴露的内部接口构造函数（仅挂到全局对象上） ──
-  "exposed_constructs": [
-    { "name": "Window",  "type": "Window",  "kInstance": true },
-    { "name": "Event",   "type": "Event",   "kInstance": true },
-  ],
-
   // ── handler（自定义属性拦截器，Named / Indexed） ──
   // 注意：key 为复数 "handlers"；type 为 "string" 时生成 Named* 回调，
   // type 为数值类型（uint32 等）时生成 Indexed* 回调
@@ -179,7 +173,7 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
 
 ## 字段修饰符说明
 
-在 `attributes`、`operations`、`constants`、`constructor`、`exposed_constructs` 等节点中，
+在 `attributes`、`operations`、`constants`、`constructor` 等节点中，
 以下字段直接作为 boolean 修饰符使用：
 
 | 修饰符 | 适用对象 | 说明 |
@@ -194,7 +188,7 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `tes
 | `GetCallWith` | attributes | 仅 getter 注入 `ScriptState` / `ExceptionState` |
 | `SetCallWith` | attributes | 仅 setter 注入 `ScriptState` / `ExceptionState` |
 | `readonly` | attributes | 只读属性（不生成 setter） |
-| `NoInterfaceObject` | interface | 不生成 `Create()` 工厂；原型上删除 `constructor`；不作为可构造对象暴露 |
+| `LegacyNoInterfaceObject` | interface | 不生成 `Create()` 工厂；原型上删除 `constructor`；不作为可构造对象暴露 |
 
 > 说明：`ScriptState` / `ExceptionState` 与 `GetCallWith` / `SetCallWith` 同时存在时，
 > 布尔形式的 `ScriptState` / `ExceptionState` 优先。

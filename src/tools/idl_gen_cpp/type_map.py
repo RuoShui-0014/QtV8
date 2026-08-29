@@ -160,7 +160,7 @@ def get_type_cpp(idl_type):
     return idl_type
 
 
-def _BaseCppType(name: str) -> Optional[str]:
+def BaseCppType(name: str) -> Optional[str]:
   """C++ type for a primitive/string type name (Web IDL)."""
   return IDL_CPP_MAP.get(name)
 
@@ -184,7 +184,7 @@ def IsObjectType(type_node: Optional[TypeNode]) -> bool:
   return bool(type_node) and type_node.is_typeref
 
 
-def _TyperefName(type_node: TypeNode) -> Optional[str]:
+def TyperefName(type_node: TypeNode) -> Optional[str]:
   """Name of the referenced interface/typedef for a typeref TypeNode."""
   return type_node.inner.name if IsObjectType(type_node) else None
 
@@ -198,7 +198,7 @@ def GetInnerTypeCpp(node: Optional[AstNode]) -> str:
   if node is None:
     return 'void'
   if node.cls == 'PrimitiveType':
-    return _BaseCppType(node.name) or 'void'
+    return BaseCppType(node.name) or 'void'
   if node.cls == 'StringType':
     return 'embd::String'
   if node.cls == 'Typeref':
@@ -219,7 +219,7 @@ def CollectDependencies(type_node: Optional[TypeNode], deps: Set[str]) -> None:
   if type_node is None:
     return
   if type_node.is_typeref:
-    deps.add(_TyperefName(type_node))
+    deps.add(TyperefName(type_node))
   inner = type_node.inner
   if inner is None:
     return
@@ -237,7 +237,7 @@ def CollectDependencies(type_node: Optional[TypeNode], deps: Set[str]) -> None:
 #
 # Argument helpers (counterparts of json_gen_cpp's type-string helpers)
 #
-def _SplitArguments(
+def SplitArguments(
     arguments: List[ArgumentNode]) -> Tuple[List[ArgumentNode], List[ArgumentNode]]:
   """Split IDL arguments into (required, optional+variadic)."""
   require_args = []
@@ -250,7 +250,7 @@ def _SplitArguments(
   return require_args, option_args
 
 
-def _ArgCppType(arg: ArgumentNode, is_arg: bool = True) -> str:
+def ArgCppType(arg: ArgumentNode, is_arg: bool = True) -> str:
   """C++ type of an IDL argument (variadic args become ScriptValue list)."""
   if arg.ellipsis:
     cpp = 'std::vector<embd::ScriptValue>'
@@ -258,12 +258,12 @@ def _ArgCppType(arg: ArgumentNode, is_arg: bool = True) -> str:
   return GetTypeCpp(arg.type)
 
 
-def _SignatureArgs(arguments: List[ArgumentNode],
+def SignatureArgs(arguments: List[ArgumentNode],
                    with_defaults: bool = False) -> List[str]:
   """'cpp arg_0, cpp arg_1' list for declarations/definitions."""
   out = []
   for i, arg in enumerate(arguments):
-    cpp = _ArgCppType(arg, is_arg=True)
+    cpp = ArgCppType(arg, is_arg=True)
     text = f'{cpp} arg_{i}'
     if with_defaults and (arg.optional or arg.ellipsis):
       text += ' = {}'

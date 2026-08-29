@@ -13,6 +13,7 @@
 /src/tools/idl_gen_cpp/uv.lock
 /src/tools/idl_gen_cpp/idl_parser/__pycache__/
 /src/tools/idl_gen_cpp/ply/__pycache__/
+/src/tools/idl_gen_cpp/json5/__pycache__/
 
 /src/tools/json_gen_cpp/__pycache__/
 /src/tools/json_gen_cpp/json5/__pycache__/

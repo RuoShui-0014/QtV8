@@ -1,8 +1,0 @@
-[testEx=Window]
-interface Test: Event {
-    const double pi = 3.14159;
-    void foo(string msg);
-    [XAttr] attribute long baz;
-    attribute string bar;
-    readonly attribute string readonlyAttr;
-};

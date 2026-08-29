@@ -81,6 +81,12 @@ def _ArgumentList(node: AstNode) -> List[ArgumentNode]:
         return []
     return [child for child in wrapper.children if child.cls == 'Argument']
 
+def GetExtAttrValue(node: AstNode, name: str, default=None):
+    """返回 [name=value] 的值；无该属性返回 default。"""
+    for attr in node.ext_attributes:
+        if attr.name == name:
+            return attr.value if attr.value is not None else default
+    return default
 
 #
 # Base AST node
@@ -209,6 +215,8 @@ class InterfaceNode(AstNode):
         self.callback = self.HasFlag('CALLBACK')
         self.inherit = self.GetOne('Inherit')
         self.ext_attributes = _ExtAttributeList(self)
+        class_name = GetExtAttrValue(self, "ImplementedAs")
+        self.class_name = class_name if class_name else self.name
         self.consts = self.GetAll('Const')
         self.attributes = self.GetAll('Attribute')
         self.operations = self.GetAll('Operation')

@@ -10,8 +10,13 @@ from utils import *
 
 # 根据json文件名和接口名实现的映射对象
 g_name_map = {}
+
+# 由各接口级 "Exposed" 规则自动收集的暴露关系（同 idl_gen_cpp）:
+#   {目标接口名: [(接口名, class_name), ...]}
+g_exposed_constructs = {}
+
 def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
-    global g_name_map
+    global g_name_map, g_exposed_constructs
 
     cache_file = out_dir / "interface_name_map.json"
 
@@ -26,12 +31,18 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
                     break
             if not needs_rebuild:
                 with open(cache_file, "r", encoding="utf-8") as f:
-                    g_name_map = json.load(f)
-                    return g_name_map
+                    data = json.load(f)
+                needs_rebuild = "__exposed_constructs__" not in data  # 旧格式缓存: 重建
+            if not needs_rebuild:
+                g_exposed_constructs = data.get("__exposed_constructs__", {})
+                g_name_map = {k: v for k, v in data.items()
+                              if not k.startswith("__")}
+                return g_name_map
         except Exception:
             pass  # 缓存异常则重新构建
 
     # ── 扫描全部 .json 构建映射 ──
+    exposed_raw = []  # [(iface_name, class_name, [exposed targets])]
     for json_file in sorted(root_dir.rglob("*.json")):
         try:
             with open(json_file, "r", encoding="utf-8") as f:
@@ -58,15 +69,36 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
                     "iface_name": iface_name,
                     "structs": structs,
                 }
+                # LegacyNoInterfaceObject: 没有构造函数接口，Exposed 失效，
+                # 不作为暴露源收集（同 idl_gen_cpp 的 [LegacyNoInterfaceObject]）。
+                if data.get("interface", {}).get("LegacyNoInterfaceObject", False):
+                    continue
+                exposed = data.get("interface", {}).get("Exposed", [])
+                if isinstance(exposed, str):
+                    exposed = [exposed] if exposed else []
+                # 无 class_name 时回退到接口名（同 InterfaceDef）。
+                exposed_raw.append((iface_name, class_name or iface_name, exposed))
         except Exception:
             continue
+
+    # ── 根据 "Exposed" 规则收集暴露关系（目标 = 任意接口名）──
+    g_exposed_constructs = {}
+    for iface_name, class_name, exposed in exposed_raw:
+        for target in exposed:
+            if g_name_map.get(target, {}).get("type", "") == "v8_interface":
+                g_exposed_constructs.setdefault(target, []).append(
+                    (iface_name, class_name))
 
     # ── 写入缓存 (先写临时文件再原子替换, 避免并行构建时竞态) ──
     try:
         out_dir.mkdir(parents=True, exist_ok=True)
         tmp_file = cache_file.with_suffix(".tmp")
+        data = dict(g_name_map)
+        data["__exposed_constructs__"] = {
+            target: [list(pair) for pair in pairs]
+            for target, pairs in g_exposed_constructs.items()}
         with open(tmp_file, "w", encoding="utf-8") as f:
-            json.dump(g_name_map, f, ensure_ascii=False, indent=2)
+            json.dump(data, f, ensure_ascii=False, indent=2)
         tmp_file.replace(cache_file)
     except Exception:
         pass
@@ -121,6 +153,10 @@ class InterfaceDef:
         self.attributes = data.get("attributes", [])
         self.operations = data.get("operations", [])
         self.exposed_constructs = data.get("exposed_constructs", [])
+        # 接口级 "Exposed" 规则（同 .idl 的 [Exposed=...]），暴露关系由
+        # build_name_map 自动收集到 g_exposed_constructs。
+        exposed = self.iface.get("Exposed", [])
+        self.exposed = exposed if isinstance(exposed, list) else ([exposed] if exposed else [])
         self.ref_table = []
 
         dependencies = []
@@ -151,6 +187,10 @@ class InterfaceDef:
             typ = exp_cstr.get("type", "")
             if not is_base_idl_type(typ):
                 dependencies.append(typ)
+        # "Exposed" 规则收集到的暴露到此接口的对象也作为依赖
+        # （生成 v8_ 依赖头 include）。
+        for exposed_name, exposed_class in g_exposed_constructs.get(self.name, []):
+            dependencies.append(exposed_name)
         dependencies = list(set(dependencies))
         self.dependencies = [item for item in dependencies if item and item != self.name]
 
@@ -510,7 +550,7 @@ def gen_binding_callbacks(defn: InterfaceDef) -> str:
     parts = []
 
     # 生成构造函数回调
-    if not defn.iface.get("NoInterfaceObject", False) and not defn.constructor.get("Illegal", False):
+    if not defn.iface.get("LegacyNoInterfaceObject", False) and not defn.constructor.get("Illegal", False):
         require_args, option_args = get_args_cpp_type(defn.constructor.get("args", []))
         check_block = gen_check_require_args(require_args)
         call_block = _make_construct_call(defn, defn.constructor, require_args, option_args)
@@ -650,10 +690,10 @@ def gen_binding_callbacks(defn: InterfaceDef) -> str:
             ))
             defn.ref_table.append(f"reinterpret_cast<intptr_t>(V8{class_name}::IndexedPropertyDescriptorCallback)")
 
-    # 需要暴露的对象回调
-    for item in defn.exposed_constructs:
-        parts.append(EXPOSED_CONSTRUCT.format(type_name=item["type"]))
-        defn.ref_table.append(f"reinterpret_cast<intptr_t>({item["type"]}ExposedConstructCallback)")
+    # 需要暴露的对象回调（由各接口的 "Exposed" 规则自动收集）
+    for exposed_name, exposed_class in g_exposed_constructs.get(defn.name, []):
+        parts.append(EXPOSED_CONSTRUCT.format(type_name=exposed_class))
+        defn.ref_table.append("reinterpret_cast<intptr_t>(%sExposedConstructCallback)" % exposed_class)
     return "\n".join(parts)
 
 def gen_getter_call_block(prop: map) -> str:
@@ -919,7 +959,7 @@ def _gen_install_template(defn: InterfaceDef) -> str:
     parent_template = PARENT_TEMPLATE if defn.parent else PARENT_EMPTY_TEMPLATE
 
     # ── Constructor ──
-    if not defn.iface.get("NoInterfaceObject", False) and not defn.constructor.get("Illegal", False):
+    if not defn.iface.get("LegacyNoInterfaceObject", False) and not defn.constructor.get("Illegal", False):
         ctor_args, _ = get_args_cpp_type(defn.constructor.get("args", []))
         ctor_setup = (
             f"interface_function_template->SetCallHandler("
@@ -997,18 +1037,19 @@ def _gen_install_template(defn: InterfaceDef) -> str:
             "embd::InstallOperations(isolate, interface_template, signature, operas);"
         )
 
-    # ── Exposed constructs ──
+    # ── Exposed constructs（由各接口的 "Exposed" 规则自动收集）──
     ec_lines = []
-    for ec in defn.exposed_constructs:
-        install_place = _get_install_place(prop)
+    for exposed_name, exposed_class in g_exposed_constructs.get(defn.name, []):
         ec_lines.append(
-            f"{{\"{ec["name"]}\", {ec["type"]}ExposedConstructCallback, {" | ".join(install_place)}}},"
+            '{"%s", %sExposedConstructCallback, embd::Dependence::kInstance},'
+            % (exposed_name, exposed_class)
         )
     install_exposed = ""
     if ec_lines:
         install_exposed = (
-            f"constexpr embd::ExposedConstructConfig exposedConstructs[]{{\n{"\n".join(ec_lines)}\n}};\n"
+            "constexpr embd::ExposedConstructConfig exposedConstructs[]{\n%s\n};\n"
             "embd::InstallExposedConstructs(isolate, interface_template,exposedConstructs);"
+            % "\n".join(ec_lines)
         )
 
     signature = ""
@@ -1035,7 +1076,7 @@ def _gen_install_context(defn: InterfaceDef) -> str:
     install_bodys = []
     parent_template = PARENT_TEMPLATE if defn.parent else PARENT_EMPTY_TEMPLATE
 
-    if defn.iface.get("NoInterfaceObject", False):
+    if defn.iface.get("LegacyNoInterfaceObject", False):
         install_bodys.append("""  prototype_object
       ->Delete(context, embd::V8AtomicString(isolate, "constructor"))
       .ToChecked();""")
@@ -1080,7 +1121,7 @@ def main():
 
     # .json 文件所在的根目录
     if args.root_dir:
-            root_dir = Path(args.root_dir).resolve()
+        root_dir = Path(args.root_dir).resolve()
     else:
         raise ValueError("buidl json interface root dir can not be null.")
     # 生成源文件所在目录

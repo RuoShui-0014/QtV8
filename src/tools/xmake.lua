@@ -29,19 +29,26 @@ rule("json-gen-cpp")
 
         os.execv("python", { script_main, "--gen-info-file", "--root-dir", root_dir, "--output-dir", sourcefile_dir })
 
+        -- interface_name_map.json 由 --gen-info-file 生成，包含跨文件的接口信息
+        -- （暴露关系等）。任一 .json 变更都会使其重建（mtime 变新），因此某个
+        -- json 的修改（如 event.json 的 LegacyNoInterfaceObject）会导致其他
+        -- json 生成的源文件（如 v8_dao.cpp）也需要重新生成，避免编译缓存下
+        -- dao.json 不重新生成的 bug。
+        local info_file = path.join(sourcefile_dir, "interface_name_map.json")
+        local info_mtime = os.mtime(info_file) or 0
+
         for _, json_file in ipairs(json_files) do
             local source_h = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".h")
             local source_cpp = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".cpp")
             local need_gen = false
             if not os.isfile(source_cpp) or not os.isfile(source_h) then
                 need_gen = true
-                print("1 need_gen = true")
             else
-                local json_mtime = os.mtime(json_file)
-                local source_mtime = os.mtime(source_cpp)
-                if json_mtime > source_mtime or gen_mtime > source_mtime then
+                local json_mtime = os.mtime(json_file) or 0
+                local source_mtime = os.mtime(source_cpp) or 0
+                if json_mtime > source_mtime or gen_mtime > source_mtime
+                   or info_mtime > source_mtime then
                     need_gen = true
-                    print("2 need_gen = true")
                 end
             end
             if need_gen then
@@ -128,4 +135,97 @@ rule("json-gen-cpp")
     --         batchcmds:set_depcache(target:dependfile(dependfile))
     --     end
     -- end)
+rule_end()
+
+rule("idl-gen-cpp")
+    set_extensions(".idl")
+
+    on_config(function (target)
+        import("core.base.json")
+
+        local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "idl")
+        local script_dir = path.join(os.projectdir(), "src/tools/idl_gen_cpp")
+        local script_main = path.join(script_dir, "gen_cpp_binding.py")
+        local script_deps = {
+            script_main,
+            path.join(script_dir, "code_template.py"),
+            path.join(script_dir, "type_map.py"),
+            path.join(script_dir, "utils.py")
+        }
+
+        local gen_mtime = 0
+        for _, dep in ipairs(script_deps) do
+            local mtime = os.mtime(dep)
+            if mtime and mtime > gen_mtime then
+                gen_mtime = mtime
+            end
+        end
+
+        local root_dir = target:scriptdir()
+        local json_files = os.files(path.join(root_dir, "**.idl"))
+
+        os.mkdir(sourcefile_dir)
+
+        os.execv("python", { script_main, "--gen-info-file", "--root-dir", root_dir, "--output-dir", sourcefile_dir })
+
+        -- interface_name_map.json 由 --gen-info-file 生成，包含跨文件的接口信息
+        -- （暴露关系等）。任一 .idl 变更都会使其重建（mtime 变新），因此某个
+        -- idl 的修改会导致其他 idl 生成的源文件也需要重新生成，避免编译缓存
+        -- 下相关接口不重新生成的 bug。
+        local info_file = path.join(sourcefile_dir, "interface_name_map.json")
+        local info_mtime = os.mtime(info_file) or 0
+
+        for _, json_file in ipairs(json_files) do
+            local source_h = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".h")
+            local source_cpp = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".cpp")
+            local need_gen = false
+            if not os.isfile(source_cpp) or not os.isfile(source_h) then
+                need_gen = true
+            else
+                local json_mtime = os.mtime(json_file) or 0
+                local source_mtime = os.mtime(source_cpp) or 0
+                if json_mtime > source_mtime or gen_mtime > source_mtime
+                   or info_mtime > source_mtime then
+                    need_gen = true
+                end
+            end
+            if need_gen then
+                cprint("${color.build.object}generating.v8 %s", json_file)
+                os.execv("python", { script_main, "--input", json_file, "--root-dir", root_dir, "--output-dir", sourcefile_dir })
+            end
+        end
+
+        -- 添加头文件目录
+        target:add("includedirs", sourcefile_dir, { public = true })
+        -- 根据 interface_name_map.json 文件
+        local interface_info = json.loadfile(path.join(sourcefile_dir, "interface_name_map.json"))
+        for key, value in pairs(interface_info) do
+            if value.type == "v8_interface" then
+                local source_h = path.join(sourcefile_dir, "v8_" .. value.file_name .. ".h")
+                if os.isfile(source_h) then
+                    target:add("headerfiles", source_h)
+                end
+                local source_cpp = path.join(sourcefile_dir, "v8_" .. value.file_name .. ".cpp")
+                if os.isfile(source_cpp) then
+                    target:add("files", source_cpp)
+                end
+            elseif value.type == "v8_struct" then
+                local source_h = path.join(sourcefile_dir, value.file_name .. ".h")
+                if os.isfile(source_h) then
+                    target:add("headerfiles", source_h)
+                end
+                local source_cpp = path.join(sourcefile_dir, value.file_name .. ".cpp")
+                if os.isfile(source_cpp) then
+                    target:add("files", source_cpp)
+                end
+            end
+        end
+    end)
+
+    on_clean(function (target)
+        local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "idl")
+        if os.isdir(sourcefile_dir) then
+            os.rmdir(sourcefile_dir)
+        end
+    end)
 rule_end()

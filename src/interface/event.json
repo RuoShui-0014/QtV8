@@ -6,6 +6,8 @@
     "parent": null,
     "tag": 10,
     "max_subclass_tag": 10,
+    "LegacyNoInterfaceObject": true,
+    "Exposed": [ "Dao" ],
   },
 
   "constructor": {

@@ -281,13 +281,25 @@ class TestExtendedAttribute(unittest.TestCase):
     self.assertEqual('Window', identifierList[0])
     self.assertEqual('Worker', identifierList[1])
 
-  def testErrorTrailingComma(self):
+  def testTrailingCommaIsAllowed(self):
+    """Trailing comma in extended attribute lists is allowed (extension).
+
+    Mirrors testTrailingCommaIsAllowed for enum value lists.
+    """
     extended_attribute_text = '[Replacable, Exposed=(Window,Worker),]'
-    error = self._ParseIdlWithExtendedAttributes(extended_attribute_text)
-    self.assertEqual('Error', error.GetClass())
-    error_message = error.GetName()
-    self.assertEqual('Unexpected "]" after ",".', error_message)
-    self.assertEqual('ExtendedAttributeList', error.GetProperty('PROD'))
+    node = self._ParseIdlWithExtendedAttributes(extended_attribute_text)
+    self.assertEqual('ExtAttributes', node.GetClass())
+    children = node.GetChildren()
+    self.assertEqual(2, len(children))
+    attribute0 = children[0]
+    self.assertEqual('ExtAttribute', attribute0.GetClass())
+    self.assertEqual('Replacable', attribute0.GetName())
+    attribute1 = children[1]
+    self.assertEqual('Exposed', attribute1.GetName())
+    identifierList = attribute1.GetProperty('VALUE')
+    self.assertEqual(2, len(identifierList))
+    self.assertEqual('Window', identifierList[0])
+    self.assertEqual('Worker', identifierList[1])
 
   def testErrorMultipleExtendedAttributes(self):
     extended_attribute_text = '[Attribute1][Attribute2]'

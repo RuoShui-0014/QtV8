@@ -8,6 +8,7 @@ includes(path.join(os.projectdir(), "src", "tools", "xmake.lua"))
 target("interface")
     set_kind("static")
     add_rules("json-gen-cpp")
+    -- add_rules("idl-gen-cpp")
 
     add_includedirs(
         path.join(os.scriptdir(), "."),
@@ -19,10 +20,12 @@ target("interface")
     add_files(
         "**.cpp"
     )
-    add_files(
-        "**.json"
-        -- ,{ rule = "json-gen-cpp" }
-    )
+    -- add_files(
+    --     "**.json"
+    -- )
+    -- add_files(
+    --     "**.idl"
+    -- )
 
     add_deps(
         "base",

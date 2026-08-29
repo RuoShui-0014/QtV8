@@ -52,34 +52,34 @@ def to_lowercase(class_name: str) -> str:
   return ''.join(result)
 
 
-def _Indent(text: str, spaces: int = 2) -> str:
+def Indent(text: str, spaces: int = 2) -> str:
   """Indent every line of a multi-line block."""
   pad = ' ' * spaces
   return '\n'.join(pad + line if line else line for line in text.split('\n'))
 
 
-def _IndentBlock(text: str, spaces: int = 2) -> str:
+def IndentBlock(text: str, spaces: int = 2) -> str:
   """Indent a call block for templates that already indent the first line.
 
   Those templates place '{call_block}' after two spaces; a blank first line
   absorbs that indent so every generated line carries its own uniform
   two-space indent.
   """
-  return '\n' + _Indent(text, spaces)
+  return '\n' + Indent(text, spaces)
 
 
-def _GetExtAttrValue(node, name, default=None):
+def GetExtAttrValue(node, name, default=None):
     """返回 [name=value] 的值；无该属性返回 default。"""
     for attr in node.ext_attributes:
         if attr.name == name:
             return attr.value if attr.value is not None else default
     return default
 
-def _HasExtAttr(node: AstNode, name: str) -> bool:
+def HasExtAttr(node: AstNode, name: str) -> bool:
   """True if the node carries a [Name] extended attribute."""
   return name in {attr.name for attr in node.ext_attributes}
 
-def _HasExtAttrToValue(node: AstNode, name: str, value: str|None) -> bool:
+def HasExtAttrToValue(node: AstNode, name: str, value: str|None) -> bool:
   """True if the node carries a [Name] extended attribute."""
   for attr in node.ext_attributes:
     if attr.name == name and attr.value == value:
@@ -87,18 +87,18 @@ def _HasExtAttrToValue(node: AstNode, name: str, value: str|None) -> bool:
   return False
 
 
-def _CallWithArgs(node: AstNode) -> List[str]:
+def CallWithArgs(node: AstNode) -> List[str]:
   """'embd::ScriptState* script_state, embd::ExceptionState& exception_state'
   prefix for [ScriptState] / [ExceptionState] members."""
   args = []
-  if _HasExtAttr(node, 'ScriptState'):
+  if HasExtAttr(node, 'ScriptState'):
     args.append('embd::ScriptState* script_state')
-  if _HasExtAttr(node, 'ExceptionState'):
+  if HasExtAttr(node, 'ExceptionState'):
     args.append('embd::ExceptionState& exception_state')
   return args
 
 
-def _FormatConstLiteral(const: ConstNode) -> str:
+def FormatConstLiteral(const: ConstNode) -> str:
   """C++ literal for a ConstNode value."""
   value = const.value
   if value is None:
@@ -108,13 +108,13 @@ def _FormatConstLiteral(const: ConstNode) -> str:
   return str(value)
 
 
-def _EnumItemName(item: str) -> str:
+def EnumItemName(item: str) -> str:
   """'rice' -> 'kRice' (sanitized C++ identifier)."""
   clean = ''.join(ch for ch in item if ch.isalnum() or ch == '_')
   return 'k' + to_pascal_case(clean) if clean else 'kEmpty'
 
 
-def _CollectInterfaceDependencies(iface: InterfaceNode) -> Set[str]:
+def CollectInterfaceDependencies(iface: InterfaceNode) -> Set[str]:
   """Typeref names referenced by an interface (attrs/ops/ctors/inherit)."""
   from type_map import CollectDependencies
   deps = set()
@@ -132,7 +132,7 @@ def _CollectInterfaceDependencies(iface: InterfaceNode) -> Set[str]:
   return deps
 
 
-def _DictionaryDefault(key: KeyNode) -> str:
+def DictionaryDefault(key: KeyNode) -> str:
   """C++ default initializer for a dictionary key, or ''."""
   default = key.default
   if default is None or default.value is None:

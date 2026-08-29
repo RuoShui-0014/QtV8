@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # Copyright 2025 The QtV8 Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
@@ -32,12 +32,8 @@ if TYPE_CHECKING:
   from idl_ast import AstNode, DictionaryNode, EnumNode, InterfaceNode, TypedefNode
 
 from code_template import *  # pylint: disable=wrong-import-position
-from type_map import (GetInnerTypeCpp, GetTypeCpp, IsBaseType,
-                      _SignatureArgs)  # pylint: disable=wrong-import-position
-from utils import (ParseIDLFiles, WriteOutput, _CallWithArgs,
-                   _CollectInterfaceDependencies, _DictionaryDefault,
-                   _EnumItemName, _FormatConstLiteral, _HasExtAttr, _Indent,
-                   cleanup_spacing, to_lowercase, to_pascal_case)
+from type_map import *
+from utils import *
 
 from idl_ast import ConstructorNode
 
@@ -59,17 +55,17 @@ def generate_cpp_header(iface: InterfaceNode, namespace: str) -> str:
     deps_headers.append('#include "embedder/script_wrappable.h"')
 
   declaration_class = []
-  for dep in sorted(_CollectInterfaceDependencies(iface)):
+  for dep in sorted(CollectInterfaceDependencies(iface)):
     if dep != parent:
       declaration_class.append('class %s;' % dep)
 
   functions = []
-  no_interface_object = _HasExtAttr(iface, 'NoInterfaceObject')
-  illegal = _HasExtAttr(iface, 'IllegalConstructor')
+  no_interface_object = HasExtAttr(iface, 'NoInterfaceObject')
+  illegal = HasExtAttr(iface, 'IllegalConstructor')
   if not no_interface_object and not illegal:
     constructors = iface.constructors or [ConstructorNode()]
     for ctor in constructors:
-      args = _CallWithArgs(ctor) + _SignatureArgs(ctor.arguments)
+      args = CallWithArgs(ctor) + SignatureArgs(ctor.arguments)
       functions.append('static %s* Create(%s);' % (class_name, ', '.join(args)))
 
   for const in iface.consts:
@@ -77,15 +73,15 @@ def generate_cpp_header(iface: InterfaceNode, namespace: str) -> str:
       continue  # Typeref constants (e.g. enum values) are not emitted yet.
     cpp = GetInnerTypeCpp(const.type, is_arg=False)
     functions.append('static constexpr %s %s = %s;' %
-                     (cpp, const.name, _FormatConstLiteral(const)))
+                     (cpp, const.name, FormatConstLiteral(const)))
 
   for attr in iface.attributes:
     pascal = to_pascal_case(attr.name)
     ret = GetTypeCpp(attr.type, is_arg=False)
-    args = _CallWithArgs(attr)
+    args = CallWithArgs(attr)
     functions.append('%s Get%s(%s);' % (ret, pascal, ', '.join(args)))
     if not attr.readonly:
-      setter_args = _CallWithArgs(attr)
+      setter_args = CallWithArgs(attr)
       setter_args.append('%s value' % GetTypeCpp(attr.type, is_arg=False))
       functions.append('void Set%s(%s);' % (pascal, ', '.join(setter_args)))
 
@@ -95,7 +91,7 @@ def generate_cpp_header(iface: InterfaceNode, namespace: str) -> str:
     static = op.static
     func_name = ('Static' if static else '') + to_pascal_case(op.name)
     ret = GetTypeCpp(op.return_type, is_arg=False)
-    args = _CallWithArgs(op) + _SignatureArgs(op.arguments, with_defaults=True)
+    args = CallWithArgs(op) + SignatureArgs(op.arguments, with_defaults=True)
     functions.append('%s%s %s(%s);' % ('static ' if static else '', ret,
                                        func_name, ', '.join(args)))
 
@@ -128,17 +124,17 @@ def generate_cpp_source(iface: InterfaceNode, namespace: str) -> str:
   parent_class_name = parent if parent else 'embd::ScriptWrappable'
 
   deps_headers = ['#include "%s.h"' % to_lowercase(class_name)]
-  for dep in sorted(_CollectInterfaceDependencies(iface)):
+  for dep in sorted(CollectInterfaceDependencies(iface)):
     if dep != parent:
       deps_headers.append('#include "%s.h"' % to_lowercase(dep))
 
   functions = []
-  no_interface_object = _HasExtAttr(iface, 'NoInterfaceObject')
-  illegal = _HasExtAttr(iface, 'IllegalConstructor')
+  no_interface_object = HasExtAttr(iface, 'NoInterfaceObject')
+  illegal = HasExtAttr(iface, 'IllegalConstructor')
   if not no_interface_object and not illegal:
     constructors = iface.constructors or [ConstructorNode()]
     for ctor in constructors:
-      args = _CallWithArgs(ctor) + _SignatureArgs(ctor.arguments)
+      args = CallWithArgs(ctor) + SignatureArgs(ctor.arguments)
       functions.append(
           '%s* %s::Create(%s) {\n'
           '  return embd::MakeThreadCppgcObject<%s>();\n'
@@ -147,11 +143,11 @@ def generate_cpp_source(iface: InterfaceNode, namespace: str) -> str:
   for attr in iface.attributes:
     pascal = to_pascal_case(attr.name)
     ret = GetTypeCpp(attr.type, is_arg=False)
-    args = _CallWithArgs(attr)
+    args = CallWithArgs(attr)
     functions.append('%s %s::Get%s(%s) {\n  return {};\n}\n' %
                      (ret, class_name, pascal, ', '.join(args)))
     if not attr.readonly:
-      setter_args = _CallWithArgs(attr)
+      setter_args = CallWithArgs(attr)
       setter_args.append('%s value' % GetTypeCpp(attr.type, is_arg=False))
       functions.append('void %s::Set%s(%s) {\n}\n' %
                        (class_name, pascal, ', '.join(setter_args)))
@@ -161,7 +157,7 @@ def generate_cpp_source(iface: InterfaceNode, namespace: str) -> str:
       continue
     func_name = ('Static' if op.static else '') + to_pascal_case(op.name)
     ret = GetTypeCpp(op.return_type, is_arg=False)
-    args = _CallWithArgs(op) + _SignatureArgs(op.arguments)
+    args = CallWithArgs(op) + SignatureArgs(op.arguments)
     functions.append('%s %s::%s(%s) {\n}\n' %
                      (ret, class_name, func_name, ', '.join(args)))
 
@@ -170,7 +166,7 @@ def generate_cpp_source(iface: InterfaceNode, namespace: str) -> str:
       class_name=class_name,
       parent_class_name=parent_class_name,
       deps_headers='\n'.join(sorted(set(deps_headers))),
-      functions='\n'.join(_Indent(f, 2) for f in functions)))
+      functions='\n'.join(Indent(f, 2) for f in functions)))
 
 
 #
@@ -186,7 +182,7 @@ def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str
     property_name = key.name
     type_node = key.type
     cpp = GetTypeCpp(type_node, is_arg=False)
-    default_value = _DictionaryDefault(key)
+    default_value = DictionaryDefault(key)
     if cpp == 'embd::String':
       deps_headers.append('#include "embedder/emb_string.h"')
     elif cpp == 'embd::JSUndefined':
@@ -257,7 +253,7 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
 # Enum / typedef headers
 #
 def generate_enum_header(enum_node: EnumNode, namespace: str) -> str:
-  items = '\n'.join('  %s,' % _EnumItemName(item.name)
+  items = '\n'.join('  %s,' % EnumItemName(item.name)
                     for item in enum_node.items)
   return cleanup_spacing(ENUM_HEADER.format(
       namespace=namespace, class_name=enum_node.name, items=items))

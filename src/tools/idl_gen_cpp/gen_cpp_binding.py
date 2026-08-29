@@ -19,49 +19,22 @@ gen_cpp_source.py; gen_cpp_binding.py runs both in one pass.
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, List, Optional, Set, Tuple
 
 if TYPE_CHECKING:
-  from idl_ast import (ArgumentNode, AstNode, AttributeNode,
-                       ConstructorNode, InterfaceNode, OperationNode)
+  from idl_ast import *
 
-from code_template import (  # pylint: disable=wrong-import-position
-    ATTR_GETTER, ATTR_SETTER, CONSTRUCT_OVERLOAD, CONSTRUCT_WITH_ARGS,
-    DISPATCH_CALLBACK, ILLEGAL_CONSTRUCT, INSTALL_CONTEXT, INSTALL_TEMPLATE,
-    OPERATION, OPERATION_OVERLOAD, PARENT_EMPTY_TEMPLATE, PARENT_TEMPLATE,
-    REF_TABLE, V8_CPP_TEMPLATE, V8_HEADER_TEMPLATE)
-from type_map import (GetTypeCpp, IsVoidType, _ArgCppType,
-                      _SplitArguments)  # pylint: disable=wrong-import-position
-from utils import (ParseIDLFiles, WriteOutput, _CallWithArgs,
-                   _CollectInterfaceDependencies, _FormatConstLiteral,
-                   _GetExtAttrValue, _HasExtAttr, _HasExtAttrToValue, _Indent, _IndentBlock, cleanup_spacing,
-                   to_lowercase, to_pascal_case)
-
+from utils import *
+from type_map import *
+from code_template import *
 from idl_ast import ConstructorNode
+import json5
 
 
-#
-# V8 bridge header (v8_{name_lower}.h)
-#
-def generate_v8_bindings_header(iface: InterfaceNode, namespace: str,
-                                tag: int = 0,
-                                max_subclass_tag: int = 0) -> str:
-  """Mirrors json_gen_cpp.generate_v8_bindings_header()."""
-  return cleanup_spacing(V8_HEADER_TEMPLATE.format(
-      namespace=namespace,
-      class_name=iface.name,
-      tag=tag,
-      max_subclass_tag=max_subclass_tag,
-      handler_callbacks=''))
-
-
-#
-# V8 bridge source (v8_{name_lower}.cpp)
-#
-def _CheckRequireArgs(
-    require_args: List[Any]) -> str:
+def _CheckRequireArgs(require_args: List[Any]) -> str:
   """'embd::CheckRequireArgs<embd::ArgItem<T>, ...>(info)' for required args.
 
   Accepts ArgumentNode entries or plain TypeNode entries (attribute setters
@@ -70,20 +43,19 @@ def _CheckRequireArgs(
   check_items = []
   for arg in require_args:
     if hasattr(arg, 'ellipsis'):  # ArgumentNode
-      check_items.append(f"embd::ArgItem<{_ArgCppType(arg, False)}>")
+      check_items.append(f"embd::ArgItem<{ArgCppType(arg, False)}>")
     else:  # TypeNode
       check_items.append(f"embd::ArgItem<{GetTypeCpp(arg)}>")
   if check_items:
     return f"if (!embd::CheckRequireArgs<{', '.join(check_items)}>(info)) {{ return; }}\n"
   return ''
 
-
 def _MakeConstructCall(ctor: ConstructorNode, class_name: str) -> str:
   """Body of one constructor overload callback."""
   lines = []
   call_names = []
-  script_state = _HasExtAttrToValue(ctor, 'CallWith', 'ScriptState')
-  exception_state = _HasExtAttr(ctor, 'RaisesException')
+  script_state = HasExtAttrToValue(ctor, 'CallWith', 'ScriptState')
+  exception_state = HasExtAttr(ctor, 'RaisesException')
   if script_state:
     lines.append('v8::Local<v8::Context> current_context{isolate->GetCurrentContext()};')
     lines.append('embd::ScriptState* script_state{embd::ScriptState::From(isolate, current_context)};')
@@ -92,10 +64,10 @@ def _MakeConstructCall(ctor: ConstructorNode, class_name: str) -> str:
     lines.append('embd::ExceptionState exception_state{info.GetIsolate()};')
     call_names.append('exception_state')
 
-  require_args, option_args = _SplitArguments(ctor.arguments)
+  require_args, option_args = SplitArguments(ctor.arguments)
   i = 0
   for arg in require_args:
-    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{_ArgCppType(arg, False)}>(info, info[{i}])}};')
+    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{ArgCppType(arg, False)}>(info, info[{i}])}};')
     call_names.append(f'arg_{i}')
     i += 1
 
@@ -119,8 +91,8 @@ def _MakeConstructCall(ctor: ConstructorNode, class_name: str) -> str:
       create_call()
       lines.append('}')
       break
-    lines.append(f'if (!embd::CheckOptionArg<{i}, embd::ArgItem<{_ArgCppType(arg, False)}>>(info)) {{ return; }}')
-    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{_ArgCppType(arg, False)}>(info, info[{i}])}};')
+    lines.append(f'if (!embd::CheckOptionArg<{i}, embd::ArgItem<{ArgCppType(arg, False)}>>(info)) {{ return; }}')
+    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{ArgCppType(arg, False)}>(info, info[{i}])}};')
     call_names.append(f'arg_{i}')
     i += 1
     lines.append(f'if (info.Length() <= {i}) {{')
@@ -128,12 +100,11 @@ def _MakeConstructCall(ctor: ConstructorNode, class_name: str) -> str:
     lines.append('return;\n}')
   return '\n'.join(lines)
 
-
 def _MakeGetterCall(attr: AttributeNode) -> str:
   lines = []
   call_names = []
-  script_state = _HasExtAttrToValue(attr, 'CallWith', "ScriptState") or _HasExtAttrToValue(attr, 'GetterCallWith', "ScriptState")
-  exception_state = _HasExtAttrToValue(attr, 'RaisesException', None) or _HasExtAttrToValue(attr, "RaisesException", "Getter")
+  script_state = HasExtAttrToValue(attr, 'CallWith', "ScriptState") or HasExtAttrToValue(attr, 'GetterCallWith', "ScriptState")
+  exception_state = HasExtAttrToValue(attr, 'RaisesException', None) or HasExtAttrToValue(attr, "RaisesException", "Getter")
   if script_state:
     lines.append('v8::Local<v8::Context> current_context{isolate->GetCurrentContext()};')
     lines.append('embd::ScriptState* script_state{embd::ScriptState::From(isolate, current_context)};')
@@ -141,16 +112,17 @@ def _MakeGetterCall(attr: AttributeNode) -> str:
   if exception_state:
     lines.append('embd::ExceptionState exception_state{info.GetIsolate()};')
     call_names.append('exception_state')
-  lines.append(f'auto&& return_value{{receiver->Get{to_pascal_case(attr.name)}({', '.join(call_names)})}};')
+  ext_name = GetExtAttrValue(attr, 'ImplementedAs')
+  getter_name = ext_name if ext_name else attr.name
+  lines.append(f'auto&& return_value{{receiver->Get{to_pascal_case(getter_name)}({', '.join(call_names)})}};')
   lines.append('embd::V8SetReturnValue(info, return_value);')
   return '\n'.join(lines)
-
 
 def _MakeSetterCall(attr: AttributeNode) -> str:
   lines = []
   call_names = []
-  script_state = _HasExtAttrToValue(attr, 'CallWith', "ScriptState") or _HasExtAttrToValue(attr, 'SetterCallWith', "ScriptState")
-  exception_state = _HasExtAttrToValue(attr, 'RaisesException', None) or _HasExtAttrToValue(attr, "RaisesException", "Setter")
+  script_state = HasExtAttrToValue(attr, 'CallWith', "ScriptState") or HasExtAttrToValue(attr, 'SetterCallWith', "ScriptState")
+  exception_state = HasExtAttrToValue(attr, 'RaisesException', None) or HasExtAttrToValue(attr, "RaisesException", "Setter")
   if script_state:
     lines.append('v8::Local<v8::Context> current_context{isolate->GetCurrentContext()};')
     lines.append('embd::ScriptState* script_state{embd::ScriptState::From(isolate, current_context)};')
@@ -161,17 +133,17 @@ def _MakeSetterCall(attr: AttributeNode) -> str:
   cpp = GetTypeCpp(attr.type)
   lines.append(f'auto&& set_value{{embd::V8GetArgValue<{cpp}>(info, info[0])}};')
   call_names.append('set_value')
-  pascal = to_pascal_case(attr.name)
-  lines.append(f'receiver->Set{to_pascal_case(attr.name)}({', '.join(call_names)});')
+  ext_name = GetExtAttrValue(attr, 'ImplementedAs')
+  setter_name = ext_name if ext_name else attr.name
+  lines.append(f'receiver->Set{to_pascal_case(setter_name)}({', '.join(call_names)});')
   return '\n'.join(lines)
-
 
 def _MakeOperationCall(op: OperationNode, class_name: str) -> str:
   """Body of one operation callback."""
   lines = []
   call_names = []
-  script_state = _HasExtAttrToValue(op, 'CallWith', 'ScriptState')
-  exception_state = _HasExtAttr(op, 'RaisesException')
+  script_state = HasExtAttrToValue(op, 'CallWith', 'ScriptState')
+  exception_state = HasExtAttr(op, 'RaisesException')
   if script_state:
     lines.append('v8::Local<v8::Context> current_context{isolate->GetCurrentContext()};')
     lines.append('embd::ScriptState* script_state{embd::ScriptState::From(isolate, current_context)};')
@@ -182,12 +154,14 @@ def _MakeOperationCall(op: OperationNode, class_name: str) -> str:
 
   no_return = IsVoidType(op.return_type)
   caller = f'{class_name}::' if op.static else 'receiver->'
-  pascal = ('Static' if op.static else '') + to_pascal_case(op.name)
+  ext_name = GetExtAttrValue(op, 'ImplementedAs')
+  op_name = ext_name if ext_name else op.name
+  pascal = ('Static' if op.static else '') + to_pascal_case(op_name)
 
-  require_args, option_args = _SplitArguments(op.arguments)
+  require_args, option_args = SplitArguments(op.arguments)
   i = 0
   for arg in require_args:
-    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{_ArgCppType(arg, False)}>(info, info[{i}])}};')
+    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{ArgCppType(arg, False)}>(info, info[{i}])}};')
     call_names.append(f'arg_{i}')
     i += 1
 
@@ -214,15 +188,14 @@ def _MakeOperationCall(op: OperationNode, class_name: str) -> str:
       invoke()
       lines.append('}')
       break
-    lines.append(f'if (!embd::CheckOptionArg<{i}, embd::ArgItem<{_ArgCppType(arg, False)}>>(info)) {{ return; }}')
-    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{_ArgCppType(arg, False)}>(info, info[{i}])}};')
+    lines.append(f'if (!embd::CheckOptionArg<{i}, embd::ArgItem<{ArgCppType(arg, False)}>>(info)) {{ return; }}')
+    lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{ArgCppType(arg, False)}>(info, info[{i}])}};')
     call_names.append(f'arg_{i}')
     i += 1
     lines.append(f'if (info.Length() == {i}) {{')
     invoke()
     lines.append('return;\n}')
   return '\n'.join(lines)
-
 
 def _MakeOverloadDispatcher(dispatcher_name: str,
                             overloads: List[Tuple[str, int, int, bool]]) -> str:
@@ -236,40 +209,44 @@ def _MakeOverloadDispatcher(dispatcher_name: str,
   return DISPATCH_CALLBACK.format(
       callback_name=dispatcher_name, overloads=''.join(branches))
 
-
 def _GenOperationCallback(iface: InterfaceNode, op: OperationNode,
                           class_name: str) -> str:
-  check_block = _CheckRequireArgs(_SplitArguments(op.arguments)[0])
+  check_block = _CheckRequireArgs(SplitArguments(op.arguments)[0])
   call_block = _MakeOperationCall(op, class_name)
   return OPERATION.format(
       class_name=class_name,
       PascalProp=('Static' if op.static else '') + to_pascal_case(op.name),
       check_block=check_block,
-      call_block=_Indent(call_block))
+      call_block=Indent(call_block))
 
+def gen_binding_callbacks(iface: InterfaceNode,
+                          exposed: Optional[List[Tuple[str, str]]] = None
+                          ) -> Tuple[str, List[str]]:
+  """All V8 callbacks + ref table entries for one interface.
 
-def gen_binding_callbacks(iface: InterfaceNode) -> Tuple[str, List[str]]:
-  """All V8 callbacks + ref table entries for one interface."""
-  class_name = iface.name
+  exposed: [(exposed interface name, C++ class name), ...] -- interfaces
+  installed onto this global object; each gets an ExposedConstructCallback.
+  """
+  class_name = iface.class_name
   parts = []
   ref_table = []
 
   # Constructor callbacks (with overload dispatch when several exist).
-  no_interface_object = _HasExtAttr(iface, 'LegacyNoInterfaceObject')
+  no_interface_object = HasExtAttr(iface, 'LegacyNoInterfaceObject')
   if not no_interface_object:
     constructors = iface.constructors
     if len(constructors) == 1:
       ctor = constructors[0]
-      check_block = _CheckRequireArgs(_SplitArguments(ctor.arguments)[0])
+      check_block = _CheckRequireArgs(SplitArguments(ctor.arguments)[0])
       call_block = _MakeConstructCall(ctor, class_name)
       parts.append(CONSTRUCT_WITH_ARGS.format(
           class_name=class_name, check_block=check_block,
-          call_block=_IndentBlock(call_block)))
+          call_block=IndentBlock(call_block)))
       ref_table.append(f'reinterpret_cast<intptr_t>({class_name}ConstructCallback)')
     elif len(constructors) > 1:
       overloads = []
       for i, ctor in enumerate(constructors):
-        require_args, option_args = _SplitArguments(ctor.arguments)
+        require_args, option_args = SplitArguments(ctor.arguments)
         callback_name = f'{class_name}Construct{i}Callback'
         max_count = len(require_args) + len(option_args)
         variadic = any(arg.ellipsis for arg in option_args)
@@ -277,7 +254,7 @@ def gen_binding_callbacks(iface: InterfaceNode) -> Tuple[str, List[str]]:
         parts.append(CONSTRUCT_OVERLOAD.format(
             callback_name=callback_name,
             check_block=_CheckRequireArgs(require_args),
-            call_block=_IndentBlock(_MakeConstructCall(ctor, class_name))))
+            call_block=IndentBlock(_MakeConstructCall(ctor, class_name))))
       parts.append(_MakeOverloadDispatcher(f'{class_name}ConstructCallback', overloads))
       ref_table.append(f'reinterpret_cast<intptr_t>({class_name}ConstructCallback)')
 
@@ -286,14 +263,14 @@ def gen_binding_callbacks(iface: InterfaceNode) -> Tuple[str, List[str]]:
     pascal = to_pascal_case(attr.name)
     parts.append(ATTR_GETTER.format(
         class_name=class_name, PascalProp=pascal,
-        call_block=_IndentBlock(_MakeGetterCall(attr))))
+        call_block=IndentBlock(_MakeGetterCall(attr))))
     ref_table.append(f'reinterpret_cast<intptr_t>({class_name}{pascal}AttributeGetterCallback)')
     if not attr.readonly:
       check_block = _CheckRequireArgs([attr.type])
       parts.append(ATTR_SETTER.format(
           class_name=class_name, PascalProp=pascal,
           check_block=check_block,
-          call_block=_IndentBlock(_MakeSetterCall(attr))))
+          call_block=IndentBlock(_MakeSetterCall(attr))))
       ref_table.append(f'reinterpret_cast<intptr_t>({class_name}{pascal}AttributeSetterCallback)')
 
   # Operation callbacks (with overload dispatch for same-name operations).
@@ -312,7 +289,7 @@ def gen_binding_callbacks(iface: InterfaceNode) -> Tuple[str, List[str]]:
     else:
       overloads = []
       for i, op in enumerate(ops):
-        require_args, option_args = _SplitArguments(op.arguments)
+        require_args, option_args = SplitArguments(op.arguments)
         callback_name = f'{class_name}{pascal}Operation{i}Callback'
         max_count = len(require_args) + len(option_args)
         variadic = any(arg.ellipsis for arg in option_args)
@@ -320,25 +297,35 @@ def gen_binding_callbacks(iface: InterfaceNode) -> Tuple[str, List[str]]:
         parts.append(OPERATION_OVERLOAD.format(
             callback_name=callback_name, class_name=class_name,
             check_block=_CheckRequireArgs(require_args),
-            call_block=_Indent(_MakeOperationCall(op, class_name))))
+            call_block=Indent(_MakeOperationCall(op, class_name))))
       parts.append(_MakeOverloadDispatcher(f'{class_name}{pascal}OperationCallback', overloads))
       ref_table.append(f'reinterpret_cast<intptr_t>({class_name}{pascal}OperationCallback)')
 
+  # 暴露到全局对象上的接口构造函数回调（仅全局对象生成）。
+  for exposed_name, exposed_class in (exposed or []):
+    parts.append(EXPOSED_CONSTRUCT.format(type_name=exposed_class))
+    ref_table.append(
+        f'reinterpret_cast<intptr_t>({exposed_class}ExposedConstructCallback)')
+
   return '\n'.join(parts), ref_table
 
+def _GenInstallTemplate(iface: InterfaceNode,
+                        exposed: Optional[List[Tuple[str, str]]] = None) -> str:
+  """InstallInterfaceTemplate body, mirroring _gen_install_template().
 
-def _GenInstallTemplate(iface: InterfaceNode) -> str:
-  """InstallInterfaceTemplate body, mirroring _gen_install_template()."""
-  class_name = iface.name
+  exposed: [(exposed interface name, C++ class name), ...] -- interfaces
+  installed onto this global object via embd::InstallExposedConstructs.
+  """
+  class_name = iface.class_name
   parent_template = PARENT_TEMPLATE if iface.inherit else PARENT_EMPTY_TEMPLATE
 
   ctor_setup = ''
-  no_interface_object = _HasExtAttr(iface, 'LegacyNoInterfaceObject')
+  no_interface_object = HasExtAttr(iface, 'LegacyNoInterfaceObject')
   if not no_interface_object and len(iface.constructors) >= 1:
     constructors = iface.constructors
-    required_counts = [len(_SplitArguments(ctor.arguments)[0]) for ctor in constructors]
+    required_counts = [len(SplitArguments(ctor.arguments)[0]) for ctor in constructors]
     length = max(required_counts)
-    ctor_setup = _Indent(
+    ctor_setup = Indent(
         f'interface_function_template->SetCallHandler({class_name}ConstructCallback);\n'
         f'interface_function_template->SetLength({length});')
 
@@ -346,7 +333,7 @@ def _GenInstallTemplate(iface: InterfaceNode) -> str:
   for const in iface.consts:
     if not const.type or const.type.cls != 'PrimitiveType':
       continue
-    constants_lines.append(_Indent(f'{{"{const.name}", {_FormatConstLiteral(const)}, embd::Dependence::kPrototype}},'))
+    constants_lines.append(Indent(f'{{"{const.name}", {FormatConstLiteral(const)}, embd::Dependence::kPrototype}},'))
   install_constants = ''
   if constants_lines:
     install_constants = (
@@ -357,7 +344,7 @@ def _GenInstallTemplate(iface: InterfaceNode) -> str:
   for attr in iface.attributes:
     pascal = to_pascal_case(attr.name)
     setter = (f'{class_name}{pascal}AttributeSetterCallback' if not attr.readonly else 'nullptr')
-    attr_lines.append(_Indent(
+    attr_lines.append(Indent(
         f'{{"{attr.name}", {class_name}{pascal}AttributeGetterCallback, {setter},\n'
         f'v8::PropertyAttribute::None, embd::Dependence::kPrototype}},'))
   install_attrs = ''
@@ -370,10 +357,10 @@ def _GenInstallTemplate(iface: InterfaceNode) -> str:
   for name, ops in _GroupOperations(iface).items():
     first = ops[0]
     pascal = to_pascal_case(name)
-    length = len(_SplitArguments(first.arguments)[0])
+    length = len(SplitArguments(first.arguments)[0])
     place = ('embd::Dependence::kConstruct' if first.static
              else 'embd::Dependence::kPrototype')
-    op_lines.append(_Indent(
+    op_lines.append(Indent(
         f'{{"{name}", {length}, {class_name}{pascal}OperationCallback,\n'
         f'v8::PropertyAttribute::None, {place}}},'))
   install_ops = ''
@@ -387,6 +374,18 @@ def _GenInstallTemplate(iface: InterfaceNode) -> str:
     signature = ('const v8::Local<v8::Signature> signature{'
                  'v8::Local<v8::Signature>::Cast(interface_template)};')
 
+  ec_lines = []
+  for exposed_name, exposed_class in (exposed or []):
+    ec_lines.append(Indent(
+        f'{{"{exposed_name}", {exposed_class}ExposedConstructCallback, '
+        f'embd::Dependence::kInstance}},'))
+  install_exposed = ''
+  if ec_lines:
+    install_exposed = (
+        f'constexpr embd::ExposedConstructConfig exposedConstructs[]{{\n'
+        f"{'\n'.join(ec_lines)}\n}};\n"
+        'embd::InstallExposedConstructs(isolate, interface_template, exposedConstructs);')
+
   return INSTALL_TEMPLATE.format(
       class_name=class_name,
       parent_template=parent_template,
@@ -397,21 +396,19 @@ def _GenInstallTemplate(iface: InterfaceNode) -> str:
       install_constants=install_constants,
       install_attrs=install_attrs,
       install_ops=install_ops,
-      install_exposed='')
-
+      install_exposed=install_exposed)
 
 def _GenInstallContext(iface: InterfaceNode) -> str:
   install_bodys = []
-  if _HasExtAttr(iface, 'NoInterfaceObject'):
+  if HasExtAttr(iface, 'LegacyNoInterfaceObject'):
     install_bodys.append(
         '  prototype_object\n'
         '      ->Delete(context, embd::V8AtomicString(isolate, "constructor"))\n'
         '      .ToChecked();')
   return INSTALL_CONTEXT.format(
-      class_name=iface.name,
+      class_name=iface.class_name,
       parent_template=PARENT_TEMPLATE if iface.inherit else PARENT_EMPTY_TEMPLATE,
       install_body='\n'.join(install_bodys))
-
 
 def _GroupOperations(iface: InterfaceNode) -> dict:
   """Operations grouped by name (declaration order preserved)."""
@@ -422,33 +419,46 @@ def _GroupOperations(iface: InterfaceNode) -> dict:
     groups.setdefault(op.name, []).append(op)
   return groups
 
-
 def _GenRefTable(class_name: str, ref_table: List[str]) -> str:
   ref_table.insert(0, f'reinterpret_cast<intptr_t>(V8{class_name}::GetWrapperTypeInfo())')
   return REF_TABLE.format(class_name=class_name,
-                          table_body=',\n'.join(_Indent(line)
+                          table_body=',\n'.join(Indent(line)
                                                 for line in ref_table))
 
+#
+# V8 bridge header (v8_{name_lower}.h)
+#
+def generate_v8_interface_header(iface: InterfaceNode, namespace: str) -> str:
+  return cleanup_spacing(V8_HEADER_TEMPLATE.format(
+      namespace=namespace,
+      class_name=iface.class_name,
+      tag=10,
+      max_subclass_tag=10,
+      handler_callbacks=''))
 
-def generate_v8_bindings_source(iface: InterfaceNode, namespace: str,
-                                interface_names: Optional[Set[str]] = None) -> str:
-  """Mirrors json_gen_cpp.generate_v8_bindings_source().
-
-  interface_names: set of interface names defined by the parsed .idl files;
-  dependencies that are interfaces also include their v8_ bridge header.
-  """
-  class_name = iface.name
+def generate_v8_interface_source(iface: InterfaceNode, namespace: str,
+                                interface_names: Optional[Set[str]] = None,
+                                exposed: Optional[List[Tuple[str, str]]] = None) -> str:
+  name = iface.name
+  class_name = iface.class_name
   name_lower = to_lowercase(class_name)
-  dep_includes = [f'#include "{name_lower}.h"',
-                  f'#include "v8_{name_lower}.h"']
-  for dep in sorted(_CollectInterfaceDependencies(iface)):
+  dep_includes = [f'#include "v8_{name_lower}.h"',
+                  f'#include "{name_lower}.h"']
+  for dep in sorted(CollectInterfaceDependencies(iface)):
     dep_lower = to_lowercase(dep)
     dep_includes.append(f'#include "{dep_lower}.h"')
     if interface_names is not None and dep in interface_names:
       dep_includes.append(f'#include "v8_{dep_lower}.h"')
 
-  callbacks, ref_table = gen_binding_callbacks(iface)
-  install_template = _GenInstallTemplate(iface)
+  # 全局对象上暴露的接口：回调引用 V8{Class}::GetWrapperTypeInfo()，需要
+  # 其类头与 V8 桥接头。
+  for exposed_name, exposed_class in (exposed or []):
+    exposed_lower = to_lowercase(exposed_class)
+    dep_includes.append(f'#include "{exposed_lower}.h"')
+    dep_includes.append(f'#include "v8_{exposed_lower}.h"')
+
+  callbacks, ref_table = gen_binding_callbacks(iface, exposed)
+  install_template = _GenInstallTemplate(iface, exposed)
   install_context = _GenInstallContext(iface)
   ref_table_code = _GenRefTable(class_name, ref_table)
   parent_wrapper = (f'V8{iface.inherit.name}::GetWrapperTypeInfo()' if iface.inherit else 'nullptr')
@@ -456,7 +466,7 @@ def generate_v8_bindings_source(iface: InterfaceNode, namespace: str,
   return cleanup_spacing(V8_CPP_TEMPLATE.format(
       namespace=namespace,
       class_name=class_name,
-      interface_name=iface.name,
+      interface_name=name,
       parent_wrapper=parent_wrapper,
       dep_includes='\n'.join(dict.fromkeys(dep_includes)),
       callbacks=callbacks.strip(),
@@ -466,21 +476,345 @@ def generate_v8_bindings_source(iface: InterfaceNode, namespace: str,
 
 
 #
+# Dictionary class ({name_lower}.h / {name_lower}.cpp)
+#
+# Mirror of json_gen_cpp.generate_struct_header() / generate_struct_source():
+# an IDL dictionary maps to an embd::DictionaryBase subclass.
+#
+# The type helpers below stay local to this module: the shared type_map
+# works on json-style type strings, so dictionary fields are converted to
+# those strings first and resolved through get_type_cpp() /
+# is_base_idl_type(), exactly like the json tool chain does for structs.
+#
+def _TypeString(type_node: TypeNode) -> str:
+  """TypeNode -> json-style type string ('long', 'Foo', 'array<T>', ...)."""
+  if type_node is None:
+    return 'undefined'
+  if type_node.is_sequence or type_node.is_frozen_array:
+    return f'array<{_TypeString(type_node.inner.type)}>'
+  if type_node.is_promise:
+    return f'promise<{_TypeString(type_node.inner.type)}>'
+  if type_node.is_record:
+    return f'record<{_TypeString(type_node.inner.key_type)}, {_TypeString(type_node.inner.value_type)}>'
+  if type_node.is_union:
+    return 'any'
+  return type_node.name  # primitives / string types / typerefs / any / ...
+
+def _IsBaseFieldType(type_node: TypeNode) -> bool:
+  """True for fields that map to a plain C++ value type.
+
+  Mirrors json_gen_cpp's is_base_idl_type(get_absolute_idl_type(...)), so a
+  'string' typeref (-> embd::String) and the element type of compound
+  fields (sequence<long> -> long) also count as base types.
+  """
+  return is_base_idl_type(_AbsoluteTypeString(type_node))
+
+def _AbsoluteTypeString(type_node: TypeNode) -> str:
+  """TypeNode -> innermost type string (json's get_absolute_idl_type()).
+
+  Unwraps array/promise/record wrappers: sequence<long> -> 'long',
+  FrozenArray<Dao> -> 'Dao', Promise<DOMString> -> 'DOMString'.
+  """
+  if type_node is None:
+    return 'undefined'
+  if type_node.is_sequence or type_node.is_frozen_array:
+    return _AbsoluteTypeString(type_node.inner.type)
+  if type_node.is_promise:
+    return _AbsoluteTypeString(type_node.inner.type)
+  if type_node.is_record:
+    return _AbsoluteTypeString(type_node.inner.value_type)
+  if type_node.is_union:
+    return 'any'
+  return type_node.name  # primitives / string types / typerefs / any / ...
+
+def _FieldCppType(type_node: TypeNode) -> str:
+  """C++ type of a dictionary field, via the json-style type string."""
+  if type_node and type_node.is_record:
+    # The json side has no record type; keep the vector-of-pairs mapping.
+    value = _FieldCppType(type_node.inner.value_type)
+    if not _IsBaseFieldType(type_node.inner.value_type):
+      value += '*'
+    return f'std::vector<std::pair<embd::String, {value}>>'
+  return get_type_cpp(_TypeString(type_node))
+
+def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str:
+  """DictionaryBase subclass header, mirroring generate_struct_header()."""
+  class_name = dict_node.name
+  deps_headers = []
+  declaration_class = []
+  properties = []
+  for key in dict_node.keys:
+    property_name = key.name
+    type_node = key.type
+    cpp_type = _FieldCppType(type_node)
+    default_value = DictionaryDefault(key)
+    if cpp_type == 'embd::String':
+      deps_headers.append('#include "embedder/emb_string.h"')
+    elif cpp_type == 'embd::JSUndefined':
+      deps_headers.append('#include "embedder/v8_traits.h"')
+    elif cpp_type in ('embd::ScriptValue', 'embd::ScriptObject'):
+      deps_headers.append('#include "embedder/script_value.h"')
+    if type_node and not _IsBaseFieldType(type_node):
+      # Object / compound fields: forward-declare the innermost type and
+      # wrap non-array fields in cppgc::Member (json struct behavior).
+      declaration_class.append(f'class {_AbsoluteTypeString(type_node)};')
+      if not type_node.is_sequence and not type_node.is_frozen_array:
+        cpp_type = f'cppgc::Member<{cpp_type}>'
+    properties.append(f'{cpp_type} {property_name}{f"{default_value if default_value else ''}"};')
+  return cleanup_spacing(STRUCT_DATA_HEADER.format(
+      namespace=namespace,
+      deps_headers='\n'.join(sorted(set(deps_headers))),
+      class_name=class_name,
+      declaration_class='\n'.join(sorted(set(declaration_class))),
+      properties='\n'.join(properties)))
+
+def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str:
+  """DictionaryBase subclass source, mirroring generate_struct_source()."""
+  class_name = dict_node.name
+  low_class_name = to_lowercase(class_name)
+  deps_headers = ['#include "embedder/check_argument.h"']
+  init_properties = []
+  fill_properties = []
+  fill_values = []
+  visitor_properties = []
+  i = 0
+  for key in dict_node.keys:
+    property_name = key.name
+    type_node = key.type
+    if type_node and not _IsBaseFieldType(type_node):
+      deps_headers.append('#include "%s.h"' % to_lowercase(_AbsoluteTypeString(type_node)))
+    template_type = ''
+    if type_node and not _IsBaseFieldType(type_node):
+      if type_node.is_sequence or type_node.is_frozen_array:
+        pass
+      else:
+        template_type = '::PointeeType'
+        visitor_properties.append(f'visitor->Trace({property_name});')
+    init_properties.append(
+        f'using Type_{i} = std::remove_pointer_t<decltype(std::declval<{class_name}>().{property_name}){template_type}>;')
+    init_properties.append(
+        f'v8::Local<v8::Value> value_{i}{{target->Get('
+        f'context, embd::V8String(isolate, "{property_name}")).ToLocalChecked()}};\n'
+        f'if (embd::ArgItem<Type_{i}>::Check(isolate, value_{i})) {{\n'
+        f'result->{property_name} = embd::V8GetArgValue<Type_{i}>(isolate, value_{i});\n'
+        f'}}')
+    i += 1
+    fill_properties.append(f'"{property_name}"')
+    fill_values.append(
+        f'embd::ToV8Traits<std::remove_pointer_t<decltype(std::declval<{class_name}>().{property_name}){template_type}>>'
+        f'::ToV8(script_state, {property_name})')
+  return cleanup_spacing(STRUCT_DATA_CPP.format(
+      namespace=namespace,
+      class_name=class_name,
+      low_class_name=low_class_name,
+      deps_headers='\n'.join(sorted(set(deps_headers))),
+      init_properties='\n'.join(init_properties),
+      fill_properties=', '.join(fill_properties),
+      fill_values=',\n'.join(fill_values),
+      visitor_properties='\n'.join(visitor_properties)))
+
+
+#
 # Generation dispatch + CLI
 #
-def GenerateV8BindingFiles(defn: AstNode, namespace: str, out_dir: Path,
-                           dry_run: bool, tag: int, max_subclass_tag: int,
-                           interface_names: Optional[Set[str]] = None
+# 根据 .idl 文件建立的接口名 -> 文件信息映射对象（interface_name_map.json）
+g_name_map = {}
+
+
+def build_name_map(root_dir: Path, out_dir: Path) -> dict:
+  """扫描 .idl 文件，建立接口名 -> 文件信息映射（同 json_gen_cpp）。
+
+  Writes interface_name_map.json next to the generated files so other tools
+  (xmake, gen_cpp_source.py) can resolve interface names to file names.
+
+  Besides the name -> info map, the cache also stores the interface info
+  collected by --gen-info-file: the set of interface names, the global
+  objects ([Global=...]) and the exposed constructs ([Exposed=...]), under
+  the reserved keys in _INFO_KEYS.  Per-file generations can then load this
+  info with load_interface_info() without re-parsing every .idl file.
+  """
+  global g_name_map
+
+  cache_file = out_dir / 'interface_name_map.json'
+  if cache_file.exists():
+    try:
+      with open(cache_file, 'r', encoding='utf-8') as f:
+        data = json.load(f)
+      needs_rebuild = INFO_INTERFACE_NAMES not in data  # 旧格式缓存：重建
+      if not needs_rebuild:
+        for idl_file in sorted(root_dir.rglob('*.idl')):
+          if idl_file.stat().st_mtime > cache_file.stat().st_mtime:
+            needs_rebuild = True
+            break
+      if not needs_rebuild:
+        for key in _INFO_KEYS:
+          data.pop(key, None)
+        g_name_map = data
+        return g_name_map
+    except Exception:
+      pass  # 缓存异常则重新构建
+
+  _, parsed, _ = ParseIDLFiles(root_dir)
+  for _, ast in parsed:
+    for defn in ast.definitions:
+      if defn.cls == 'Interface':
+        g_name_map[defn.name] = {
+            'type': 'v8_interface',
+            'file_name': to_lowercase(defn.class_name),
+            'class_name': defn.class_name,
+            'iface_name': defn.name,
+        }
+      elif defn.cls == 'Dictionary':
+        g_name_map[defn.name] = {
+            'type': 'v8_struct',
+            'file_name': to_lowercase(defn.name),
+            'class_name': defn.name,
+            'iface_name': defn.name,
+        }
+
+  # 收集全部接口信息（--gen-info-file 用途），与映射一起写入缓存。
+  global_names, exposed_constructs = _CollectGlobalInfo(parsed)
+  interface_names = sorted(
+      name for name, info in g_name_map.items()
+      if info.get('type') == 'v8_interface')
+
+  # 写入缓存（先写临时文件再原子替换，避免并行构建时竞态）
+  try:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    tmp_file = cache_file.with_suffix('.json.tmp')
+    data = dict(g_name_map)
+    data[INFO_INTERFACE_NAMES] = interface_names
+    data[INFO_GLOBAL_NAMES] = global_names
+    data[INFO_EXPOSED_CONSTRUCTS] = {
+        target: [list(pair) for pair in pairs]
+        for target, pairs in exposed_constructs.items()}
+    with open(tmp_file, 'w', encoding='utf-8') as f:
+      json.dump(data, f, ensure_ascii=False, indent=2)
+    tmp_file.replace(cache_file)
+  except Exception:
+    pass
+  return g_name_map
+
+
+# 缓存中保留给接口信息的键（普通接口名不会使用这些前缀）。
+INFO_INTERFACE_NAMES = '__interface_names__'
+INFO_GLOBAL_NAMES = '__global_names__'
+INFO_EXPOSED_CONSTRUCTS = '__exposed_constructs__'
+_INFO_KEYS = (INFO_INTERFACE_NAMES, INFO_GLOBAL_NAMES, INFO_EXPOSED_CONSTRUCTS)
+
+
+def load_interface_info(out_dir: Path):
+  """从 interface_name_map.json 读取 --gen-info-file 收集的接口信息。
+
+  Returns (interface_names, exposed_constructs):
+    interface_names     set of interface names (for v8_ dep includes)
+    exposed_constructs  {target interface name:
+                         [(exposed interface name, C++ class name), ...]}
+
+  Returns (set(), {}) when the cache file is missing or unreadable; the
+  caller should then fall back to locally parsed information.
+  """
+  cache_file = out_dir / 'interface_name_map.json'
+  if not cache_file.exists():
+    return set(), {}
+  try:
+    with open(cache_file, 'r', encoding='utf-8') as f:
+      data = json.load(f)
+    interface_names = set(data.get(INFO_INTERFACE_NAMES, []))
+    exposed = data.get(INFO_EXPOSED_CONSTRUCTS, {})
+    exposed_constructs = {
+        target: [tuple(pair) for pair in pairs]
+        for target, pairs in exposed.items()}
+    return interface_names, exposed_constructs
+  except Exception:
+    return set(), {}
+
+
+def _CollectGlobalInfo(parsed):
+  """Collect the global object and the interfaces exposed onto it.
+
+  Mirrors json_gen_cpp's exposed_constructs mechanism, driven by the Web IDL
+  extended attributes instead of a JSON field:
+
+    [Global=Name]  on an interface marks it as the global object of the
+                   environment "Name";
+    [Exposed=Name] on an interface exposes it onto the interface whose name
+                   is "Name" (the value may be a list).  The exposure target
+                   does not have to declare [Global=...].
+
+  Returns (global_names, exposed_constructs):
+    global_names       {environment name: global interface name}
+    exposed_constructs {target interface name:
+                        [(exposed interface name, C++ class name), ...]}
+  """
+  interfaces = []
+  for _, ast in parsed:
+    for defn in ast.definitions:
+      if defn.cls == 'Interface':
+        interfaces.append(defn)
+
+  global_names = {}
+  for iface in interfaces:
+    global_name = GetExtAttrValue(iface, 'Global')
+    if global_name:
+      global_names[global_name] = iface.name
+
+  # 暴露目标：任意接口名都可以接收暴露（不要求 [Global=...] 声明）。
+  exposed_targets = {iface.name for iface in interfaces}
+
+  exposed_constructs = {}
+  for iface in interfaces:
+    if HasExtAttr(iface, 'LegacyNoInterfaceObject'):
+      # 没有构造函数接口（[LegacyNoInterfaceObject]），Exposed 失效：
+      # 不暴露到任何目标上。
+      continue
+    exposed = GetExtAttrValue(iface, 'Exposed')
+    values = [exposed] if isinstance(exposed, str) else (exposed or [])
+    for value in values:
+      if value in exposed_targets:
+        exposed_constructs.setdefault(value, []).append(
+            (iface.name, iface.class_name))
+  return global_names, exposed_constructs
+def GenerateV8InterfaceFiles(iface: InterfaceNode, namespace: str, out_dir: Path,
+                           dry_run: bool, interface_names: Optional[Set[str]] = None,
+                           exposed_constructs: Optional[dict] = None
                            ) -> Optional[List[str]]:
-  """V8 bridge files for one definition; None if the kind is not handled."""
-  if defn.cls != 'Interface':
+  """V8 bridge files for one definition; None if the kind is not handled.
+
+  exposed_constructs: {global interface name: [(name, class_name), ...]} --
+  interfaces declared [Exposed=...] onto this interface.  Only the global
+  object gets the ExposedConstructCallbacks + InstallExposedConstructs.
+  """
+  if iface.cls != 'Interface':
     return None
-  name_lower = to_lowercase(defn.name)
+  name_lower = to_lowercase(iface.name)
+  exposed = (exposed_constructs or {}).get(iface.name)
   files = [
       (f'v8_{name_lower}.h',
-       generate_v8_bindings_header(defn, namespace, tag, max_subclass_tag)),
+       generate_v8_interface_header(iface, namespace)),
       (f'v8_{name_lower}.cpp',
-       generate_v8_bindings_source(defn, namespace, interface_names)),
+       generate_v8_interface_source(iface, namespace, interface_names, exposed)),
+  ]
+  written = []
+  for name, code in files:
+    WriteOutput(out_dir, name, code, dry_run)
+    written.append(name)
+  return written
+
+def GenerateV8DictionaryFiles(iface: InterfaceNode, namespace: str, out_dir: Path,
+                           dry_run: bool, interface_names: Optional[Set[str]] = None
+                           ) -> Optional[List[str]]:
+  """Dictionary class files (DictionaryBase subclass) for one definition.
+
+  Mirrors json_gen_cpp's struct generation; None if the kind is not a
+  dictionary.
+  """
+  if iface.cls != 'Dictionary':
+    return None
+  name_lower = to_lowercase(iface.name)
+  files = [
+      (f'{name_lower}.h', generate_dictionary_header(iface, namespace)),
+      (f'{name_lower}.cpp', generate_dictionary_source(iface, namespace)),
   ]
   written = []
   for name, code in files:
@@ -492,7 +826,7 @@ def GenerateV8BindingFiles(defn: AstNode, namespace: str, out_dir: Path,
 def main(argv: Optional[List[str]] = None) -> int:
   arg_parser = argparse.ArgumentParser(
       description='Generate V8 bridge C++ code from Web IDL files.')
-  arg_parser.add_argument('input', nargs='?',
+  arg_parser.add_argument('--input', nargs='?',
                           help='.idl file or directory to parse')
   arg_parser.add_argument('--root-dir', metavar='DIR',
                           help='root directory of .idl files')
@@ -501,23 +835,37 @@ def main(argv: Optional[List[str]] = None) -> int:
                                '(default: input directory)')
   arg_parser.add_argument('--namespace', default='qtv8',
                           help='C++ namespace of generated code (default: qtv8)')
-  arg_parser.add_argument('--tag', type=int, default=10,
-                          help='v8::CppHeapPointerTag for interfaces (default: 10)')
-  arg_parser.add_argument('--max-subclass-tag', type=int, default=10,
-                          help='max subclass tag (default: 10)')
+  arg_parser.add_argument("--gen-info-file", action="store_true",
+                          help="Generated interface files")
   arg_parser.add_argument('--dry-run', action='store_true',
                           help='print generated code without writing files')
   args = arg_parser.parse_args(argv)
+
+  # .idl 文件所在的根目录
+  if args.root_dir:
+      root_dir = Path(args.root_dir).resolve()
+  else:
+      raise ValueError("buidl idl interface root dir can not be null.")
+  # 生成源文件所在目录
+  if args.output_dir:
+      out_dir = Path(args.output_dir).resolve()
+  else:
+      raise ValueError("buidl idl interface out dir can not be null.")
+
+  global g_name_map
+  g_name_map = build_name_map(root_dir, out_dir)
+  if args.gen_info_file:
+      return
 
   input_path = args.input or args.root_dir
   if not input_path:
     arg_parser.error('an .idl input file or directory is required')
   input_path = Path(input_path).resolve()
   if not input_path.exists():
-    print('Error: not found: %s' % input_path, file=sys.stderr)
+    print(f'Error: not found: {input_path}', file=sys.stderr)
     return 1
 
-  idl_files, parsed, interface_names = ParseIDLFiles(input_path)
+  idl_files, parsed, _ = ParseIDLFiles(input_path)
   if not idl_files:
     print('No .idl files found', file=sys.stderr)
     return 1
@@ -528,14 +876,34 @@ def main(argv: Optional[List[str]] = None) -> int:
   out_dir = Path(args.output_dir).resolve() if args.output_dir \
       else (input_path.parent if input_path.is_file() else input_path)
 
+  # 优先使用 --gen-info-file 收集的接口信息（接口名集合 + 暴露关系），
+  # 避免每次单文件生成都重新解析全部 .idl；缓存缺失时回退到本地收集。
+  cached_names, cached_exposed = load_interface_info(out_dir)
+  if cached_names:
+    interface_names = cached_names
+  else:
+    interface_names = {defn.name for _, ast in parsed for defn in ast.definitions
+                       if defn.cls == 'Interface'}
+  if cached_exposed:
+    exposed_constructs = cached_exposed
+  else:
+    _, exposed_constructs = _CollectGlobalInfo(parsed)
+
   for _, ast in parsed:
     for defn in ast.definitions:
-      written = GenerateV8BindingFiles(defn, args.namespace, out_dir,
-                                       args.dry_run, args.tag,
-                                       args.max_subclass_tag, interface_names)
-      if written is None:
-        continue  # Not an interface: nothing to do here.
-      print('Generated V8 bridge for %s (%s)' % (defn.name, ', '.join(written)))
+      if defn.cls == 'Interface':
+        written = GenerateV8InterfaceFiles(defn, args.namespace, out_dir,
+                                        args.dry_run, interface_names,
+                                        exposed_constructs)
+        if written is None:
+          continue  # Not an interface: nothing to do here.
+        print(f'Generated V8 bridge interface for {defn.name} ({', '.join(written)})')
+      elif defn.cls == 'Dictionary':
+        written = GenerateV8DictionaryFiles(defn, args.namespace, out_dir,
+                                         args.dry_run, interface_names)
+        if written is None:
+          continue
+        print(f'Generated dictionary for {defn.name} ({', '.join(written)})')
   return 0
 
 

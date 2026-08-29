@@ -37,8 +37,8 @@ from idl_parser.idl_parser import IDLParser, ParseFile
 
 
 def _CorpusFiles():
-  """All .idl files exercised by the parser tests plus test.idl."""
-  files = [os.path.join(TOOL_DIR, 'test.idl')]
+  """All .idl files exercised by the parser tests plus the test/ fixture."""
+  files = [os.path.join(TOOL_DIR, 'test', 'test.idl')]
   files.extend(sorted(glob.glob(os.path.join(TOOL_DIR, 'idl_parser',
                                              'test_parser', '*_web.idl'))))
   return files
@@ -244,7 +244,7 @@ class TestSemanticAccessors(unittest.TestCase):
     self.parser = IDLParser(IDLLexer(), mute_error=True)
 
   def _ParseTest(self):
-    filenode = ParseFile(self.parser, os.path.join(TOOL_DIR, 'test.idl'))
+    filenode = ParseFile(self.parser, os.path.join(TOOL_DIR, 'test', 'test.idl'))
     return idl_node_to_ast(filenode)
 
   def testInterfaceAccessors(self):
@@ -255,7 +255,7 @@ class TestSemanticAccessors(unittest.TestCase):
     self.assertFalse(iface.mixin)
     self.assertEqual('Event', iface.inherit.name)
     self.assertEqual(5, len(iface.members))
-    self.assertEqual(['testEx'], [a.name for a in iface.ext_attributes])
+    self.assertEqual(['Exposed'], [a.name for a in iface.ext_attributes])
 
   def testConstAccessors(self):
     iface = self._ParseTest().definitions[0]
@@ -291,7 +291,7 @@ class TestSemanticAccessors(unittest.TestCase):
   def testNodeLocationAccessors(self):
     iface = self._ParseTest().definitions[0]
     self.assertTrue(iface.filename.endswith('test.idl'))
-    self.assertEqual(2, iface.lineno)
+    self.assertEqual(4, iface.lineno)
 
 
 if __name__ == '__main__':
