@@ -3,12 +3,13 @@ add_requires(
     "simdutf"
 )
 
-includes(path.join(os.projectdir(), "src", "tools", "xmake.lua"))
+includes(path.join(os.projectdir(), "src/tools/xmake.lua"))
 
 target("interface")
     set_kind("static")
     -- add_rules("json-gen-cpp")
     add_rules("idl-gen-cpp")
+    set_values("cpp_namespace", "qtv8")
 
     add_includedirs(
         path.join(os.scriptdir(), "."),
@@ -24,7 +25,7 @@ target("interface")
     --     "**.json"
     -- )
     add_files(
-        "**.idl"
+        "**.webidl"
     )
 
     add_deps(

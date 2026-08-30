@@ -1056,7 +1056,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     filenames = []
     for path in args.files:
         if os.path.isdir(path):
-            filenames.extend(sorted(glob.glob(os.path.join(path, '*.idl'))))
+            # 支持 .idl 与 .webidl 两种 Web IDL 源文件后缀。
+            for pattern in ('*.idl', '*.webidl'):
+                filenames.extend(sorted(glob.glob(os.path.join(path, pattern))))
         else:
             filenames.append(path)
 

@@ -211,7 +211,31 @@ def GetInnerTypeCpp(node: Optional[AstNode]) -> str:
 
 
 def GetTypeCpp(type_node: Optional[TypeNode]) -> str:
-  return get_type_cpp(type_node.name if type_node else "undefined")
+  """C++ type for a TypeNode (compound types resolved structurally).
+
+  TypeNode.name only carries the kind name for compound types ('sequence',
+  'Promise', 'record', 'union'), so those are converted to the json-style
+  type string first ('array<T>' / 'promise<T>' / 'record<K, V>' / 'any')
+  and resolved through the shared string-driven map.
+  """
+  return get_type_cpp(TypeNodeToIdlString(type_node))
+
+
+def TypeNodeToIdlString(type_node: Optional[TypeNode]) -> str:
+  """TypeNode -> json-style type string ('long', 'Foo', 'array<Foo>', ...)."""
+  if type_node is None:
+    return 'undefined'
+  if type_node.is_sequence or type_node.is_frozen_array:
+    return 'array<%s>' % TypeNodeToIdlString(type_node.inner.type)
+  if type_node.is_promise:
+    return 'promise<%s>' % TypeNodeToIdlString(type_node.inner.type)
+  if type_node.is_record:
+    return 'record<%s, %s>' % (
+        TypeNodeToIdlString(type_node.inner.key_type),
+        TypeNodeToIdlString(type_node.inner.value_type))
+  if type_node.is_union:
+    return 'any'
+  return type_node.name  # primitives / string types / typerefs / any / ...
 
 
 def CollectDependencies(type_node: Optional[TypeNode], deps: Set[str]) -> None:

@@ -51,10 +51,10 @@ if is_plat("windows") then
 end
 add_rules("mode.debug", "mode.release")
 if is_mode("debug") then 
-    add_rules("plugin.compile_commands.autoupdate", {outputdir = ".vscode"})
+    add_rules("plugin.compile_commands.autoupdate", { outputdir = ".vscode" })
 end
 
-add_cxflags("/utf-8", "/GR-", "-Wno-unused-result", {force = true})
+add_cxflags("/utf-8", "/GR-", "-Wno-unused-result", { force = true })
 
 includes("src/base")
 includes("src/network")

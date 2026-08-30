@@ -23,7 +23,12 @@ rule("json-gen-cpp")
         end
 
         local root_dir = target:scriptdir()
-        local json_files = os.files(path.join(root_dir, "**.json"))
+        local json_files = {}
+        for _, pattern in ipairs({ "**.json", "**.json5" }) do
+            for _, file in ipairs(os.files(path.join(root_dir, pattern))) do
+                table.insert(json_files, file)
+            end
+        end
 
         os.mkdir(sourcefile_dir)
 
@@ -138,7 +143,7 @@ rule("json-gen-cpp")
 rule_end()
 
 rule("idl-gen-cpp")
-    set_extensions(".idl")
+    set_extensions(".idl", ".webidl")
 
     on_config(function (target)
         import("core.base.json")
@@ -162,7 +167,16 @@ rule("idl-gen-cpp")
         end
 
         local root_dir = target:scriptdir()
-        local json_files = os.files(path.join(root_dir, "**.idl"))
+        -- 生成代码所在的 C++ 命名空间：目标可通过
+        -- set_values("idl_gen_namespace", "svm") 覆盖，缺省 dweb。
+        local namespace = target:values("cpp_namespace") or "dweb"
+        -- 收集 .idl 与 .webidl 两种 Web IDL 源文件。
+        local idl_files = {}
+        for _, pattern in ipairs({ "**.idl", "**.webidl" }) do
+            for _, file in ipairs(os.files(path.join(root_dir, pattern))) do
+                table.insert(idl_files, file)
+            end
+        end
 
         os.mkdir(sourcefile_dir)
 
@@ -174,8 +188,7 @@ rule("idl-gen-cpp")
         -- 下相关接口不重新生成的 bug。
         local info_file = path.join(sourcefile_dir, "interface_name_map.json")
         local info_mtime = os.mtime(info_file) or 0
-
-        for _, json_file in ipairs(json_files) do
+        for _, json_file in ipairs(idl_files) do
             local source_h = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".h")
             local source_cpp = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".cpp")
             local need_gen = false
@@ -191,7 +204,13 @@ rule("idl-gen-cpp")
             end
             if need_gen then
                 cprint("${color.build.object}generating.v8 %s", json_file)
-                os.execv("python", { script_main, "--input", json_file, "--root-dir", root_dir, "--output-dir", sourcefile_dir })
+                os.execv("python", {
+                    script_main,
+                    "--input", json_file,
+                    "--root-dir", root_dir,
+                    "--output-dir", sourcefile_dir,
+                    "--namespace", namespace
+                })
             end
         end
 

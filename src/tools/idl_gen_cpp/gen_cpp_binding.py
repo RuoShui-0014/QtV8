@@ -356,7 +356,12 @@ def _GenInstallTemplate(iface: InterfaceNode,
   op_lines = []
   for name, ops in _GroupOperations(iface).items():
     first = ops[0]
+    # 单个 static 操作的回调名为 {Class}Static{Name}OperationCallback
+    # （与 gen_binding_callbacks 的命名一致）；同名重载组使用不带
+    # Static 前缀的分发回调 {Class}{Name}OperationCallback。
     pascal = to_pascal_case(name)
+    if len(ops) == 1:
+      pascal = ('Static' if first.static else '') + pascal
     length = len(SplitArguments(first.arguments)[0])
     place = ('embd::Dependence::kConstruct' if first.static
              else 'embd::Dependence::kPrototype')
@@ -438,22 +443,28 @@ def generate_v8_interface_header(iface: InterfaceNode, namespace: str) -> str:
 
 def generate_v8_interface_source(iface: InterfaceNode, namespace: str,
                                 interface_names: Optional[Set[str]] = None,
-                                exposed: Optional[List[Tuple[str, str]]] = None) -> str:
+                                exposed: Optional[List[Tuple[str, str]]] = None,
+                                name_lower: Optional[str] = None) -> str:
   name = iface.name
   class_name = iface.class_name
-  name_lower = to_lowercase(class_name)
+  if name_lower is None:
+    name_lower = to_lowercase(class_name)
   dep_includes = [f'#include "v8_{name_lower}.h"',
                   f'#include "{name_lower}.h"']
   for dep in sorted(CollectInterfaceDependencies(iface)):
-    dep_lower = to_lowercase(dep)
+    # 依赖接口的输出文件名以 interface_name_map.json 的 file_name 为准
+    # （json 工具链同款：源文件 basename），缺省回退到 class_name 的小写。
+    dep_lower = (g_name_map.get(dep, {}).get('file_name')
+                 or to_lowercase(dep))
     dep_includes.append(f'#include "{dep_lower}.h"')
     if interface_names is not None and dep in interface_names:
       dep_includes.append(f'#include "v8_{dep_lower}.h"')
 
   # 全局对象上暴露的接口：回调引用 V8{Class}::GetWrapperTypeInfo()，需要
-  # 其类头与 V8 桥接头。
+  # 其类头与 V8 桥接头。文件 basename 以 name_map 的 file_name 为准。
   for exposed_name, exposed_class in (exposed or []):
-    exposed_lower = to_lowercase(exposed_class)
+    exposed_lower = (g_name_map.get(exposed_name, {}).get('file_name')
+                     or to_lowercase(exposed_class))
     dep_includes.append(f'#include "{exposed_lower}.h"')
     dep_includes.append(f'#include "v8_{exposed_lower}.h"')
 
@@ -560,7 +571,8 @@ def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str
       declaration_class.append(f'class {_AbsoluteTypeString(type_node)};')
       if not type_node.is_sequence and not type_node.is_frozen_array:
         cpp_type = f'cppgc::Member<{cpp_type}>'
-    properties.append(f'{cpp_type} {property_name}{f"{default_value if default_value else ''}"};')
+    properties.append(f'{cpp_type} {property_name}'
+                      f'{f"{{{default_value}}}" if default_value else ""};')
   return cleanup_spacing(STRUCT_DATA_HEADER.format(
       namespace=namespace,
       deps_headers='\n'.join(sorted(set(deps_headers))),
@@ -582,7 +594,11 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
     property_name = key.name
     type_node = key.type
     if type_node and not _IsBaseFieldType(type_node):
-      deps_headers.append('#include "%s.h"' % to_lowercase(_AbsoluteTypeString(type_node)))
+      field_type = _AbsoluteTypeString(type_node)
+      # 对象字段依赖头：优先取 name_map 的 file_name（源文件 basename）。
+      field_lower = (g_name_map.get(field_type, {}).get('file_name')
+                     or to_lowercase(field_type))
+      deps_headers.append('#include "%s.h"' % field_lower)
     template_type = ''
     if type_node and not _IsBaseFieldType(type_node):
       if type_node.is_sequence or type_node.is_frozen_array:
@@ -622,13 +638,14 @@ g_name_map = {}
 
 
 def _idl_file_snapshot(root_dir: Path) -> dict:
-  """参与收集的 .idl 文件快照: {相对路径: mtime}。
+  """参与收集的 .idl/.webidl 文件快照: {相对路径: mtime}。
 
-  用于缓存失效检测：新增 / 修改 / **删除** 任一 .idl 文件都会改变快照，
+  用于缓存失效检测：新增 / 修改 / **删除** 任一文件都会改变快照，
   从而触发缓存重建（纯 mtime 比较无法发现被删除的文件）。
   """
   snapshot = {}
-  for idl_file in sorted(root_dir.rglob('*.idl')):
+  for idl_file in sorted(
+      p for pattern in IDL_FILE_PATTERNS for p in root_dir.rglob(pattern)):
     try:
       snapshot[str(idl_file.relative_to(root_dir))] = idl_file.stat().st_mtime
     except OSError:
@@ -670,12 +687,15 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
       pass  # 缓存异常则重新构建
 
   _, parsed, _ = ParseIDLFiles(root_dir)
-  for _, ast in parsed:
+  for idl_file, ast in parsed:
     for defn in ast.definitions:
       if defn.cls == 'Interface':
+        # file_name 与 json 工具链一致：按源文件 basename（v8_{stem}.h/.cpp），
+        # 保证 xmake idl 规则按 basename 查找生成文件时不会落空，且与同名的
+        # .json 生成布局完全相同（含 HTMLBElement 这类首字母缩写名）。
         g_name_map[defn.name] = {
             'type': 'v8_interface',
-            'file_name': to_lowercase(defn.class_name),
+            'file_name': idl_file.stem,
             'class_name': defn.class_name,
             'iface_name': defn.name,
         }
@@ -795,9 +815,14 @@ def _CollectGlobalInfo(parsed):
   return global_names, exposed_constructs
 def GenerateV8InterfaceFiles(iface: InterfaceNode, namespace: str, out_dir: Path,
                            dry_run: bool, interface_names: Optional[Set[str]] = None,
-                           exposed_constructs: Optional[dict] = None
+                           exposed_constructs: Optional[dict] = None,
+                           name_lower: Optional[str] = None
                            ) -> Optional[List[str]]:
   """V8 bridge files for one definition; None if the kind is not handled.
+
+  name_lower: 输出文件 basename（v8_{name_lower}.h/.cpp）。由调用方传入
+  源文件 stem（与 interface_name_map.json 的 file_name 一致）；缺省回退到
+  to_lowercase(class_name)。
 
   exposed_constructs: {global interface name: [(name, class_name), ...]} --
   interfaces declared [Exposed=...] onto this interface.  Only the global
@@ -805,13 +830,15 @@ def GenerateV8InterfaceFiles(iface: InterfaceNode, namespace: str, out_dir: Path
   """
   if iface.cls != 'Interface':
     return None
-  name_lower = to_lowercase(iface.name)
+  if name_lower is None:
+    name_lower = to_lowercase(iface.class_name)
   exposed = (exposed_constructs or {}).get(iface.name)
   files = [
       (f'v8_{name_lower}.h',
        generate_v8_interface_header(iface, namespace)),
       (f'v8_{name_lower}.cpp',
-       generate_v8_interface_source(iface, namespace, interface_names, exposed)),
+       generate_v8_interface_source(iface, namespace, interface_names, exposed,
+                                    name_lower)),
   ]
   written = []
   for name, code in files:
@@ -907,12 +934,13 @@ def main(argv: Optional[List[str]] = None) -> int:
   else:
     _, exposed_constructs = _CollectGlobalInfo(parsed)
 
-  for _, ast in parsed:
+  for idl_file, ast in parsed:
     for defn in ast.definitions:
       if defn.cls == 'Interface':
         written = GenerateV8InterfaceFiles(defn, args.namespace, out_dir,
                                         args.dry_run, interface_names,
-                                        exposed_constructs)
+                                        exposed_constructs,
+                                        name_lower=idl_file.stem)
         if written is None:
           continue  # Not an interface: nothing to do here.
         print(f'Generated V8 bridge interface for {defn.name} ({', '.join(written)})')

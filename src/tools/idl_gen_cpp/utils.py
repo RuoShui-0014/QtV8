@@ -160,14 +160,19 @@ def WriteOutput(out_dir: Path, name: str, code: str, dry_run: bool) -> None:
     print('Wrote %s' % (out_dir / name))
 
 
+# Web IDL 源文件后缀：.idl（Chromium/WebKit 惯例）与 .webidl（Gecko 惯例）。
+# 注意 .webidl 不会被 xmake 当作 MIDL 源文件，天然避开 MIDL 编译冲突。
+IDL_FILE_PATTERNS = ('*.idl', '*.webidl')
+
+
 def ParseIDLFiles(
     input_path: Union[str, Path]) -> Tuple[List[Path], List[Tuple[Path, FileNode]],
                                            Set[str]]:
-  """Parse .idl file(s) or a directory.
+  """Parse .idl/.webidl file(s) or a directory.
 
   Returns (idl_files, parsed, interface_names):
     idl_files       list of Path
-    parsed          list of (Path, FileNode AST) -- one per .idl file
+    parsed          list of (Path, FileNode AST) -- one per IDL file
     interface_names set of interface names (for v8_ dependency includes)
 
   Parsing everything up front lets dependency resolution know which names
@@ -181,8 +186,10 @@ def ParseIDLFiles(
   if input_path.is_file():
     idl_files = [input_path]
   else:
-    idl_files = sorted(Path(p) for p in glob.glob(
-        os.path.join(str(input_path), '**', '*.idl'), recursive=True))
+    idl_files = sorted(
+        Path(p) for pattern in IDL_FILE_PATTERNS
+        for p in glob.glob(os.path.join(str(input_path), '**', pattern),
+                           recursive=True))
 
   parser = IDLParser(IDLLexer(), mute_error=True)
   parsed = []
