@@ -1,60 +1,33 @@
--- xmake.lua for QtV8
--- Build QtV8 using xmake (https://xmake.io)
--- Aligned with CMakeLists.txt configuration
---
--- Prerequisites: LLVM/Clang (clang-cl + lld-link) in PATH
---   e.g. set PATH=C:\Program Files\LLVM\bin;%PATH%
---
--- NOTE: clang-cl is REQUIRED — V8 lib is compiled with clang-cl,
--- MSVC link.exe cannot resolve cppgc symbols.
--- The hardcoded MSVC/WinKits lib paths are needed because xmake's
--- clang-cl toolchain does not auto-propagate them on clean rebuilds.
---
--- Usage:
---   $env:Path = "C:\Program Files\LLVM\bin;" + $env:Path
---   xmake f -m release
---   xmake -r
-
-set_xmakever("2.7.0")
 set_project("QtV8")
+set_version("2.7.0")
 set_languages("cxx20")
-set_policy("check.auto_ignore_flags", false)
-set_config("pkg_installdir", "$(projectdir)/vendor")
 
--- ============================================================
--- Path configuration (match CMake variables)
--- Override via: xmake f --qt_dir=... --v8_src_dir=...
--- ============================================================
--- —— 选项 ——
-option("v8_dir")
-    set_default("E:/src/v8_13.0.245.18/v8")
-    set_showmenu(true)
-    set_description("V8 source directory path")
-option_end()
+set_toolchains("clang-cl[vs=2022]")
+set_runtimes("MT")
 
--- —— 选项 ——
-option("qt_dir")
+option("qt")
     set_default("D:/Qt/6.9.1/msvc2022_x64_static_mt")
     set_showmenu(true)
     set_description("qt directory path")
 option_end()
 
-local qt_dir = "D:/Qt/6.9.1/msvc2022_x64_static_mt"
-if qt_dir and qt_dir ~= "" then
-    set_config("qt", qt_dir, {version = "6.9.1"})
-end
+option("v8_dir")
+    set_default("E:/src/v8_13.0.245.18/v8")
+    set_showmenu(true)
+    set_description("v8 source directory path")
+option_end()
 
--- Use clang-cl (REQUIRED: V8 lib compiled with clang-cl, MSVC link.exe incompatible)
-set_toolchains("clang-cl[vs=2022]")
-if is_plat("windows") then
-    set_runtimes("MT")
-end
-add_rules("mode.debug", "mode.release")
-if is_mode("debug") then 
-    add_rules("plugin.compile_commands.autoupdate", { outputdir = ".vscode" })
-end
-
-add_cxflags("/utf-8", "/GR-", "-Wno-unused-result", { force = true })
+includes("config/xmake.lua")
+add_rules(
+    "base.config",
+    "mode.debug",
+    "mode.release",
+    {
+        rtti = true,
+        exceptions = true,
+        unused_result = true
+    }
+)
 
 includes("src/base")
 includes("src/network")
@@ -63,11 +36,14 @@ includes("src/interface")
 includes("src/run_loop")
 
 target("QtV8")
-    -- Enable Qt auto-processing (moc/uic/rcc) for Qt6 Widgets app
     add_rules("qt.widgetapp_static")
     -- if is_mode("release") then 
     --     set_policy("windows.manifest.uac", "admin")
     -- end 
+
+    add_defines(
+        "_ITERATOR_DEBUG_LEVEL=0"
+    )
 
     add_includedirs(
         "src",
@@ -98,76 +74,11 @@ target("QtV8")
         "src/module/context_handle.h"
     )
 
-    add_defines(
-        "NOMINMAX",
-        "_ITERATOR_DEBUG_LEVEL=0"
-    )
-
-    -- Platform-specific defines
-    if is_plat("windows") then
-        add_defines("OS_WIN", "NOMINMAX", "_WIN32_WINNT=0x0601")
-    elseif is_plat("linux") then
-        add_defines("OS_LINUX")
-    elseif is_plat("macosx") then
-        add_defines("OS_MAC")
-    end
-
-    -- Debug define
-    if is_mode("debug") then
-        add_defines("DEBUG")
-    end
-
-    -- ============================================================
-    -- Compiler flags (match CMake target_compile_options)
-    -- ============================================================
-    if is_plat("windows") then
-        add_cxflags("/GR", "/EHsc", "/utf-8", { tools = { "clang_cl", "cl" } })
-        add_cxflags("/wd4275", "/wd4251", "/wd4834", { tools = { "clang_cl", "cl" } })
-        add_cxflags("-Wno-unused-result", { tools = { "clang_cl", "cl" } })
-        if is_mode("debug") then
-            add_cxflags("/Zi", { tools = { "clang_cl", "cl" } })
-        elseif is_mode("release") then
-            add_cxflags("/O2", { tools = { "clang_cl", "cl" } })
-        end
-    else
-        -- GCC / Clang on Linux/macOS
-        add_cxflags("-fno-rtti", "-fno-exceptions", "-Wno-unused-result")
-
-        if is_mode("debug") then
-            add_cxflags("-g")
-        elseif is_mode("release") then
-            add_cxflags("-O2")
-        end
-    end
-
     add_deps(
         "embedder",
         "interface",
         "run_loop"
     )
-
-    -- Windows system libs (only non-default deps; MSVC defaults auto-resolved)
-    if is_plat("windows") then
-        add_syslinks(
-            "Secur32", "Winhttp", "ws2_32"
-        )
-    end
-
-    -- Qt6 libraries (Core, Gui, Widgets auto-linked by qt.widgetapp_static) 
-    -- WebSockets + Network must be linked manually
-    add_links("Qt6WebSockets", "Qt6Network")
-
-    -- Additional Qt module include/lib dirs (WebSockets/Network not auto-covered)
-    if qt_dir and qt_dir ~= "" then
-        add_linkdirs(path.join(qt_dir, "lib"))
-        add_linkdirs(path.join(qt_dir, "plugins/platforms"))
-        add_includedirs(path.join(qt_dir, "include/QtWebSockets"))
-        add_includedirs(path.join(qt_dir, "include/QtWebSockets/6.9.1"))
-        add_includedirs(path.join(qt_dir, "include/QtWebSockets/6.9.1/QtWebSockets"))
-        add_includedirs(path.join(qt_dir, "include/QtNetwork"))
-        add_includedirs(path.join(qt_dir, "include/QtNetwork/6.9.1"))
-        add_includedirs(path.join(qt_dir, "include/QtNetwork/6.9.1/QtNetwork"))
-    end
 target_end()
 
 set_default("QtV8")

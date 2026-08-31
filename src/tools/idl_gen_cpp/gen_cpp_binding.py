@@ -31,7 +31,6 @@ from utils import *
 from type_map import *
 from code_template import *
 from idl_ast import ConstructorNode
-import json5
 
 
 def _CheckRequireArgs(require_args: List[Any]) -> str:
@@ -849,11 +848,6 @@ def GenerateV8InterfaceFiles(iface: InterfaceNode, namespace: str, out_dir: Path
 def GenerateV8DictionaryFiles(iface: InterfaceNode, namespace: str, out_dir: Path,
                            dry_run: bool, interface_names: Optional[Set[str]] = None
                            ) -> Optional[List[str]]:
-  """Dictionary class files (DictionaryBase subclass) for one definition.
-
-  Mirrors json_gen_cpp's struct generation; None if the kind is not a
-  dictionary.
-  """
   if iface.cls != 'Dictionary':
     return None
   name_lower = to_lowercase(iface.name)
@@ -900,23 +894,20 @@ def main(argv: Optional[List[str]] = None) -> int:
   global g_name_map
   g_name_map = build_name_map(root_dir, out_dir)
   if args.gen_info_file:
-      return
+      return 0
 
   input_path = args.input or args.root_dir
   if not input_path:
     arg_parser.error('an .idl input file or directory is required')
   input_path = Path(input_path).resolve()
   if not input_path.exists():
-    print(f'Error: not found: {input_path}', file=sys.stderr)
-    return 1
+    raise ValueError(f'Error: not found: {input_path}')
 
   idl_files, parsed, _ = ParseIDLFiles(input_path)
   if not idl_files:
-    print('No .idl files found', file=sys.stderr)
-    return 1
+    raise ValueError('No .idl files found')
   if not parsed:
-    print('Failed to parse any .idl file', file=sys.stderr)
-    return 1
+    raise ValueError('Failed to parse any .idl file')
 
   out_dir = Path(args.output_dir).resolve() if args.output_dir \
       else (input_path.parent if input_path.is_file() else input_path)
@@ -942,14 +933,12 @@ def main(argv: Optional[List[str]] = None) -> int:
                                         exposed_constructs,
                                         name_lower=idl_file.stem)
         if written is None:
-          continue  # Not an interface: nothing to do here.
-        print(f'Generated V8 bridge interface for {defn.name} ({', '.join(written)})')
+          continue
       elif defn.cls == 'Dictionary':
         written = GenerateV8DictionaryFiles(defn, args.namespace, out_dir,
                                          args.dry_run, interface_names)
         if written is None:
           continue
-        print(f'Generated dictionary for {defn.name} ({', '.join(written)})')
   return 0
 
 

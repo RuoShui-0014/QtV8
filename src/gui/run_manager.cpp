@@ -44,7 +44,10 @@ void RunManager::Init() {
 }
 
 void RunManager::End() {
-  inspector_agent_.reset();
+  {
+    std::lock_guard<std::mutex> lock{agent_mutex_};
+    inspector_agent_.reset();
+  }
   v8::debug::SetConsoleDelegate(isolate_, nullptr);
   console_delegate_.reset();
   isolate_handle_.reset();
@@ -85,6 +88,7 @@ void RunManager::EnableDebug() {
     GetTaskRunner()->PostTask(
         [this] {
           auto context{isolate_handle_->GetContextHandle()->GetContext()};
+          std::lock_guard<std::mutex> lock{agent_mutex_};
           inspector_agent_ = std::make_unique<embd::InspectorAgent>(
               isolate_, context, *run_loop_.Get(), 12345);
         },
@@ -95,9 +99,16 @@ void RunManager::EnableDebug() {
 void RunManager::DisableDebug() {
   if (debug_.load(std::memory_order_acquire)) {
     debug_.store(false, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock{agent_mutex_};
+      inspector_agent_->quitMessageLoopOnPause();
+    }
     GetTaskRunner()->PostTask(
         [this] {
-          inspector_agent_.reset();
+          {
+            std::lock_guard<std::mutex> lock{agent_mutex_};
+            inspector_agent_.reset();
+          }
           v8::debug::SetConsoleDelegate(isolate_, console_delegate_.get());
         },
         uv::TaskRunner::kHigh);
@@ -153,6 +164,7 @@ void RunManager::Quit() {
   if (!run_loop_) {
     return;
   }
+  DisableDebug();
   run_loop_->Stop();
 }
 

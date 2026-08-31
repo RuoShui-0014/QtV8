@@ -24,6 +24,7 @@ class RunManager {
   v8::Isolate* isolate_{};
   base::RefCounter<IsolateHandle> isolate_handle_;
   std::unique_ptr<QtConsoleDelegate> console_delegate_;
+  mutable std::mutex agent_mutex_;
   std::unique_ptr<embd::InspectorAgent> inspector_agent_;
   std::atomic_bool debug_{false};
 

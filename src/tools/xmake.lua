@@ -168,8 +168,7 @@ rule("idl-gen-cpp")
 
         local root_dir = target:scriptdir()
         -- 生成代码所在的 C++ 命名空间：目标可通过
-        -- set_values("idl_gen_namespace", "svm") 覆盖，缺省 dweb。
-        local namespace = target:values("cpp_namespace") or "dweb"
+        local namespace = target:extraconf("rules", "idl-gen-cpp", "cpp_namespace")
         -- 收集 .idl 与 .webidl 两种 Web IDL 源文件。
         local idl_files = {}
         for _, pattern in ipairs({ "**.idl", "**.webidl" }) do
