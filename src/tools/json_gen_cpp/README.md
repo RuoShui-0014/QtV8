@@ -27,7 +27,8 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 | `gen_cpp_binding.py` | **主生成器**：`*.json` → `v8_{name}.h/.cpp`（V8 桥接）+ struct → `{name_lower}.h/.cpp`（DictionaryBase 子类）；构建时由 xmake 自动调用 |
 | `gen_cpp_source.py` | `*.json` → 接口类骨架 `{name}.h/.cpp`（空实现，供手写填充） |
 | `code_template.py` | V8 桥接层 `.h/.cpp` 的代码模板 |
-| `type_map.py` | JSON/IDL 类型 ↔ C++ 类型映射与复合类型解析 |
+| `type_map.py` | JSON/IDL 类型 ↔ C++ 类型映射与类型解析。类型表达式解析为 **`IDLType` 对象**（与 idl 工具链的 `TypeNode` 对齐），携带类型名/种类/可空等信息；同时保留字符串辅助 API（`is_*_type` / `get_*_type` 等） |
+| `type_map_test.py` | 类型解析单元测试（`python -m unittest type_map_test -v`） |
 | `utils.py` | 命名转换、缩进等共享辅助 |
 | `json5/` | 内置 json5 解析器（支持注释、尾部逗号） |
 
@@ -63,6 +64,38 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 | `promise<T>` | `embd::ScriptPromise<T>` | Promise 返回值 |
 | *其他名称* | `类型名*` | 自定义接口/结构体类型（指针传递，自动生成前置声明与依赖头） |
 
+### 可空类型（`?`）
+
+与 webidl/`idl_gen_cpp` 一致，类型后可加 `?` 后缀表示**可能为 null**，
+如 `string?` 表示 string 类型且可能为 null、`Foo?` 表示接口类型 `Foo` 且可能为 null：
+
+```json5
+{ "name": "parentNode", "readonly": true, "return": "Node?" },
+{ "name": "label",      "readonly": true, "return": "string?" },
+{ "name": "pick", "args": [ "Foo?", "optional string?" ], "return": "string?" },
+```
+
+- `?` 可与 `optional ` 前缀、复合类型组合：`optional Foo?`、`array<Foo>?`、
+  `array<string?>`（元素可空）均可解析；
+- 解析（`type_map.py`）把类型表达式解析为 **`IDLType` 对象**（与 idl 工具链的
+  `TypeNode` 对齐），`nullable` 字段携带"可能为 null"信息；
+- **不影响生成的 C++ 类型**（与 idl 工具链一致）：对象/接口类型本身是指针，
+  已可为 null；基类型按原类型生成。
+
+生成的 V8 桥接代码会消费 `nullable` 信息（与 idl 工具链行为一致）：
+
+- **参数 / 属性值**：可空字符串（`string?`）与接口/结构体/回调类型（`Foo?`）
+  的参数检查放行 JS `null`/`undefined`（`embd::NullableArgItem`），转换层把
+  null 转成 `embd::String` 的 Null 态或空指针，C++ 实现可直接读取；
+- **返回值**：可空字符串返回值以 `embd::V8ReturnValue::kNullable` 设置，
+  `embd::String` 的 Null 态转成 JS `null`；对象类型本身是指针（`nullptr` →
+  JS `null`），无需标记；
+- **数值/复合类型在 C++ 侧没有 null 表示**：`?` 不改变其参数检查与返回值
+  设置（JS `null` 仍按类型错误抛 `TypeError`）。
+
+对应运行时见 `src/embedder/check_argument.h` 与
+`src/embedder/v8_get_set_value.h`；生成行为测试在 `type_map_test.py`。
+
 ## JSON 结构说明
 
 JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src/interface/` 下的
@@ -77,9 +110,9 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src
   "interface": {
     "name": "Dao",               // 接口名（PascalCase）
     "class_name": "Dao",         // [可选] C++ 类名，缺省用 name（多类实现同一接口时防冲突）
-    "parent": null,              // 父类名，无父类为 null
-    "tag": 13,                   // 类型标签（v8::CppHeapPointerTag）
-    "max_subclass_tag": 13,      // 最大子类标签
+    "parent": null,              // 父接口名，无父类为 null
+    // 说明：v8::CppHeapPointerTag 的 "tag"/"max_subclass_tag" 无需（也不应）手工
+    // 填写 —— 生成器按全部接口的继承关系自动分配（见"tag 自动分配"一节）。
     // "LegacyNoInterfaceObject": true,  // [可选] 不生成构造函数回调；其 "Exposed" 失效
     "Exposed": [ "Dao" ],        // [可选] 该接口暴露到名为 "Dao" 的接口上（可多个/字符串）
   },
@@ -170,6 +203,29 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src
 - 接口带 `"LegacyNoInterfaceObject": true` 时**没有构造函数，其 `"Exposed"` 失效**
   （不作为暴露源收集，与 idl 侧 `[LegacyNoInterfaceObject]` 语义一致）。
 
+## tag 自动分配（kThisTag / kMaxSubclassTag）
+
+每个接口绑定类（`V8{Name}`）在 V8 cppgc 堆上占有一个 `v8::CppHeapPointerTag`
+（`kThisTag`），并声明覆盖自身及全部子孙的 tag 区间
+`[kThisTag, kMaxSubclassTag]`（`kTagRange`）。V8 解包
+（`v8::Object::Unwrap` → `ToWrappableUnsafe`）用该区间校验对象类型，因此 tag
+必须与接口继承关系一致：父接口区间覆盖全部子孙、各接口区间互不重叠。
+
+`tag` / `max_subclass_tag` **由生成器自动分配，接口文件里无需填写**（旧定义文件
+中的字段保留但不再参与生成）：
+
+- `build_name_map`（`--gen-info-file`）扫描全部 `.json` 后，按**接口继承森林**
+  做一次 DFS 前序遍历（根与兄弟节点都按接口名排序），第 n 个访问到的接口
+  `tag = n + 256`（0..255 预留给 embedder / 手工类）；
+- `max_subclass_tag` = 子树（含自身）内最大 tag；
+- 分配结果以 `parent` / `tag` / `max_subclass_tag` 字段写入各接口在
+  `interface_name_map.json` 的映射项，单文件生成时直接从缓存读取，保证所有
+  文件编号一致。
+
+> 与 idl 工具链使用同一套算法与排序，因此同名的 `.json` / `.webidl` 接口
+> （继承关系相同）生成完全相同的 tag；新增/删除接口后任一文件变更都会让
+> 缓存重建并整体重新分配，编号自动保持一致。
+
 ## 字段修饰符说明
 
 在 `attributes`、`operations`、`constants`、`constructor` 等节点中，
@@ -200,6 +256,8 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src
 3. 可选参数必须出现在所有必选参数之后
 4. 多词类型（如 `"long long"`、`"unsigned long long"`）加 `optional` 前缀后写作 `"optional long long"`
 5. 复合类型 `function<T>` / `array<T>` / `promise<T>` 同样可加 optional 前缀，如 `"optional function<OnCallback>"`
+6. 可空类型以 `?` 后缀标识（同 webidl/idl），可加在基类型/自定义类型/复合类型之后，
+   如 `"string?"`、`"Node?"`、`"optional Foo?"`、`"array<Foo>?"`（见"可空类型"一节）
 
 ## 工具用法
 
@@ -256,8 +314,13 @@ python format_json.py [<file_or_dir> ...] [--dry-run] [--verbose]
 | `__exposed_constructs__` | 暴露关系 `{目标接口名: [[接口名, class_name], ...]}` |
 | `__files__` | 参与收集的 `.json` 文件快照 `{相对路径: mtime}` |
 
+各 `v8_interface` 映射项除 `type/file_name/class_name/iface_name/structs` 外还带
+`parent`（父接口名，继承关系来源）以及自动分配的 `tag` / `max_subclass_tag`
+（见"tag 自动分配"一节），供单文件生成时直接使用。
+
 缓存失效检测基于**文件快照对比**：新增 / 修改 / **删除** 任一 `.json` 文件都会改变快照，
-触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存（无保留键）自动重建。
+触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存（无保留键，或
+`v8_interface` 项缺少 `parent`/`tag`/`max_subclass_tag`）自动重建。
 
 ## xmake 集成
 

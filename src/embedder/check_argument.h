@@ -15,8 +15,6 @@
 #include "embedder/script_wrappable.h"
 #include "embedder/v8_per_isolate_data.h"
 #include "embedder/v8_throw_exception.h"
-#include "v8-local-handle.h"
-#include "v8-object.h"
 
 namespace embd {
 
@@ -450,6 +448,24 @@ struct ArgItem<uint64_t> {
   }
   static embd::String Error(size_t i) {
     return std::format("Arg{} must be uint64 number.", i);
+  }
+};
+
+// 可空类型参数('?', 如 DOMString? / Foo?)的检查项: JS null/undefined 也合法,
+// 其余情况与 ArgItem<T> 相同。null/undefined 随后由 V8GetArgValue<T> 转成 T
+// 的"空值"(embd::String 的 Null 态 / 指针 nullptr / 字典为 nullptr)。
+// 仅对 C++ 边界能表达 null 的类型(string? 与对象/接口/字典类型)使用
+// (由 idl / json 生成器按类型判定, 见两个 type_map.py)。
+template <typename T>
+struct NullableArgItem {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    if (value.IsEmpty()) {
+      return false;
+    }
+    return value->IsNullOrUndefined() || ArgItem<T>::Check(isolate, value);
+  }
+  static embd::String Error(size_t i) {
+    return ArgItem<T>::Error(i);
   }
 };
 

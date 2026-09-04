@@ -33,6 +33,34 @@ from code_template import *
 from idl_ast import ConstructorNode
 
 
+def _NullableCppSupport(type_node: Any) -> bool:
+  """类型带 '?' 且在 C++ 边界能表达 null: 参数检查放行 JS null/undefined。
+
+  可空字符串(DOMString?/ByteString?/USVString?)以 embd::String 的 Null 态表示,
+  对象/接口/字典/回调类型(Foo?)以指针 nullptr 表示; 数值等基类型没有 null
+  表示, '?' 不改变其检查(JS null 仍按类型错误处理)。
+  """
+  if type_node is None or not type_node.nullable:
+    return False
+  return type_node.is_string_type or type_node.is_typeref
+
+
+def _NullableReturnString(type_node: Any) -> bool:
+  """可空字符串返回值('string?'): C++ 值为 Null 态时应以
+  V8ReturnValue::kNullable 设置成 JS null(见 embedder/v8_get_set_value.h)。
+
+  对象/接口类型本身是指针(nullptr → JS null), 无需标记。
+  """
+  return bool(type_node) and type_node.nullable and type_node.is_string_type
+
+
+def _ArgCheckItem(type_node: Any, cpp_type: str) -> str:
+  """参数/属性值检查项: 可空类型用 NullableArgItem(放行 JS null/undefined)。"""
+  if _NullableCppSupport(type_node):
+    return f'embd::NullableArgItem<{cpp_type}>'
+  return f'embd::ArgItem<{cpp_type}>'
+
+
 def _CheckRequireArgs(require_args: List[Any]) -> str:
   """'embd::CheckRequireArgs<embd::ArgItem<T>, ...>(info)' for required args.
 
@@ -42,9 +70,9 @@ def _CheckRequireArgs(require_args: List[Any]) -> str:
   check_items = []
   for arg in require_args:
     if hasattr(arg, 'ellipsis'):  # ArgumentNode
-      check_items.append(f"embd::ArgItem<{ArgCppType(arg, False)}>")
+      check_items.append(_ArgCheckItem(arg.type, ArgCppType(arg, False)))
     else:  # TypeNode
-      check_items.append(f"embd::ArgItem<{GetTypeCpp(arg)}>")
+      check_items.append(_ArgCheckItem(arg, GetTypeCpp(arg)))
   if check_items:
     return f"if (!embd::CheckRequireArgs<{', '.join(check_items)}>(info)) {{ return; }}\n"
   return ''
@@ -90,7 +118,7 @@ def _MakeConstructCall(ctor: ConstructorNode, class_name: str) -> str:
       create_call()
       lines.append('}')
       break
-    lines.append(f'if (!embd::CheckOptionArg<{i}, embd::ArgItem<{ArgCppType(arg, False)}>>(info)) {{ return; }}')
+    lines.append(f'if (!embd::CheckOptionArg<{i}, {_ArgCheckItem(arg.type, ArgCppType(arg, False))}>(info)) {{ return; }}')
     lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{ArgCppType(arg, False)}>(info, info[{i}])}};')
     call_names.append(f'arg_{i}')
     i += 1
@@ -114,7 +142,11 @@ def _MakeGetterCall(attr: AttributeNode) -> str:
   ext_name = GetExtAttrValue(attr, 'ImplementedAs')
   getter_name = ext_name if ext_name else attr.name
   lines.append(f'auto&& return_value{{receiver->Get{to_pascal_case(getter_name)}({', '.join(call_names)})}};')
-  lines.append('embd::V8SetReturnValue(info, return_value);')
+  # 可空字符串('DOMString?' 等): 值为 Null 态时需以 kNullable 设置成 JS null
+  # (与可空标记配合的 embd::String 重载见 v8_get_set_value.h)。
+  nullable_suffix = (', embd::V8ReturnValue::kNullable'
+                     if _NullableReturnString(attr.type) else '')
+  lines.append(f'embd::V8SetReturnValue(info, return_value{nullable_suffix});')
   return '\n'.join(lines)
 
 def _MakeSetterCall(attr: AttributeNode) -> str:
@@ -171,7 +203,10 @@ def _MakeOperationCall(op: OperationNode, class_name: str) -> str:
       lines.append(f'auto&& result{{{caller}{pascal}({', '.join(call_names)})}};')
       if exception_state:
         lines.append('if (exception_state.HadException()) { return; }')
-      lines.append('embd::V8SetReturnValue(info, result);')
+      # 可空字符串返回值: 以 kNullable 设置(见 _NullableReturnString)。
+      nullable_suffix = (', embd::V8ReturnValue::kNullable'
+                         if _NullableReturnString(op.return_type) else '')
+      lines.append(f'embd::V8SetReturnValue(info, result{nullable_suffix});')
 
   if option_args:
     lines.append(f'if (info.Length() <= {i}) {{')
@@ -187,7 +222,7 @@ def _MakeOperationCall(op: OperationNode, class_name: str) -> str:
       invoke()
       lines.append('}')
       break
-    lines.append(f'if (!embd::CheckOptionArg<{i}, embd::ArgItem<{ArgCppType(arg, False)}>>(info)) {{ return; }}')
+    lines.append(f'if (!embd::CheckOptionArg<{i}, {_ArgCheckItem(arg.type, ArgCppType(arg, False))}>(info)) {{ return; }}')
     lines.append(f'auto&& arg_{i}{{embd::V8GetArgValue<{ArgCppType(arg, False)}>(info, info[{i}])}};')
     call_names.append(f'arg_{i}')
     i += 1
@@ -433,11 +468,21 @@ def _GenRefTable(class_name: str, ref_table: List[str]) -> str:
 # V8 bridge header (v8_{name_lower}.h)
 #
 def generate_v8_interface_header(iface: InterfaceNode, namespace: str) -> str:
+  """v8_{name}.h — tag/max_subclass_tag 由接口继承关系自动生成。
+
+  build_name_map 已按全量接口的继承关系完成 DFS 编号并把结果缓存在
+  interface_name_map.json（见 _ComputeInterfaceTags）；这里以接口名为键
+  从 g_name_map 读取。映射缺失（独立生成不在根目录内的接口等场景）时
+  回退到单节点区间 (10, 10)，保证文件仍可生成。
+  """
+  info = g_name_map.get(iface.name, {})
+  tag = info.get('tag', 10)
+  max_subclass_tag = info.get('max_subclass_tag', tag)
   return cleanup_spacing(V8_HEADER_TEMPLATE.format(
       namespace=namespace,
       class_name=iface.class_name,
-      tag=10,
-      max_subclass_tag=10,
+      tag=tag,
+      max_subclass_tag=max_subclass_tag,
       handler_callbacks=''))
 
 def generate_v8_interface_source(iface: InterfaceNode, namespace: str,
@@ -636,6 +681,96 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
 g_name_map = {}
 
 
+#
+# CppHeapPointerTag 自动分配（基于接口继承关系）
+#
+# 每个 Web 接口绑定类（V8{Name}）在 V8 cppgc 堆上占有一个
+# v8::CppHeapPointerTag（kThisTag），并声明覆盖自身及全部子孙的 tag 区间
+# [kThisTag, kMaxSubclassTag]（kTagRange）。V8 解包
+# （v8::Object::Unwrap → embd::V8InterfaceBridge::ToWrappableUnsafe）会用该
+# 区间校验对象类型：对象实际的 tag 必须落在期望接口的区间内。因此 tag 必须
+# 与接口继承关系一致 —— 父接口的区间要覆盖全部子孙接口，各接口区间互不
+# 重叠、连续。
+#
+# 做法：对整棵接口继承森林做一次 DFS 前序遍历（根与兄弟节点都按接口名
+# 排序，保证 json / idl 两条工具链在任意构建环境下产出完全相同的编号），
+# 第 n 个访问到的接口 tag = n + _TAG_OFFSET；每个接口的 max_subclass_tag
+# 取其子树（含自身）内的最大 tag。低编号区（0..255）预留给 embedder 与
+# 手工实现的类（如 addon web 的 16..23），故 _TAG_OFFSET = 256 —— 首个
+# 接口从 257 开始。
+_TAG_OFFSET = 256
+
+
+def _ComputeInterfaceTags(interface_parents: dict) -> dict:
+  """DFS tag allocation over the whole interface inheritance forest.
+
+  interface_parents: {interface name: parent interface name or None}.
+  Returns: {interface name: (tag, max_subclass_tag)} — every interface gets
+  a unique tag and max_subclass_tag is the largest tag of its subtree.
+  """
+  interface_names = set(interface_parents)
+  children = {}
+  for name, parent in interface_parents.items():
+    if parent not in interface_names:
+      # 父接口不在本工具链的接口集合内（如手写 C++ 基类）：按根处理，
+      # 其子树保持连续编号。
+      parent = None
+    children.setdefault(parent, []).append(name)
+
+  tag_of = {}
+  max_of = {}
+  counter = 0
+
+  def dfs(root: str) -> None:
+    nonlocal counter
+    if root in tag_of:
+      return  # 防御环继承等异常数据：每个接口只编号一次。
+    counter += 1
+    tag = counter + _TAG_OFFSET
+    tag_of[root] = tag
+    subtree_max = tag
+    for child in sorted(children.get(root, ())):
+      dfs(child)
+      if max_of[child] > subtree_max:
+        subtree_max = max_of[child]
+    max_of[root] = subtree_max
+
+  for root in sorted(children.get(None, ())):
+    dfs(root)
+  # 防御：环等异常数据会从根集合漏掉部分接口，兜底补发编号，保证全覆盖。
+  for name in sorted(interface_names):
+    dfs(name)
+  return {name: (tag_of[name], max_of[name]) for name in interface_names}
+
+
+def _AssignInterfaceTags() -> None:
+  """按继承关系给 g_name_map 中的全部 v8_interface 分配 tag。
+
+  分配结果写入各接口的映射项，随 interface_name_map.json 一起缓存；
+  单接口生成时直接从缓存读取（见 generate_v8_interface_header）。
+  """
+  interface_parents = {
+      name: info.get('parent')
+      for name, info in g_name_map.items()
+      if info.get('type') == 'v8_interface'}
+  for name, (tag, max_subclass_tag) in _ComputeInterfaceTags(interface_parents).items():
+    g_name_map[name]['tag'] = tag
+    g_name_map[name]['max_subclass_tag'] = max_subclass_tag
+
+
+def _CacheHasInterfaceTags(data: dict) -> bool:
+  """True 当缓存里每个 v8_interface 都带自动分配的 parent/tag 字段。
+
+  旧格式缓存缺少这些字段（尚无按继承关系自动分配的结果），需要重建。
+  """
+  for info in data.values():
+    if not isinstance(info, dict) or info.get('type') != 'v8_interface':
+      continue
+    if not all(key in info for key in ('parent', 'tag', 'max_subclass_tag')):
+      return False
+  return True
+
+
 def _idl_file_snapshot(root_dir: Path) -> dict:
   """参与收集的 .idl/.webidl 文件快照: {相对路径: mtime}。
 
@@ -658,6 +793,12 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
   Writes interface_name_map.json next to the generated files so other tools
   (xmake, gen_cpp_source.py) can resolve interface names to file names.
 
+  Every v8_interface entry additionally carries the interface's 'parent'
+  name (None for roots) and the auto-assigned 'tag'/'max_subclass_tag'
+  (DFS over the interface inheritance forest, see _ComputeInterfaceTags), so
+  single-file generations emit the same kThisTag/kMaxSubclassTag as the full
+  run.
+
   Besides the name -> info map, the cache also stores the interface info
   collected by --gen-info-file: the set of interface names, the global
   objects ([Global=...]) and the exposed constructs ([Exposed=...]), under
@@ -674,9 +815,10 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
     try:
       with open(cache_file, 'r', encoding='utf-8') as f:
         data = json.load(f)
-      # 旧格式缓存（无接口信息或文件快照）：重建。
+      # 旧格式缓存（无接口信息 / 文件快照 / 自动分配的 tag）：重建。
       needs_rebuild = (INFO_INTERFACE_NAMES not in data
-                       or data.get(INFO_FILES) != _idl_file_snapshot(root_dir))
+                       or data.get(INFO_FILES) != _idl_file_snapshot(root_dir)
+                       or not _CacheHasInterfaceTags(data))
       if not needs_rebuild:
         for key in _INFO_KEYS:
           data.pop(key, None)
@@ -697,6 +839,8 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
             'file_name': idl_file.stem,
             'class_name': defn.class_name,
             'iface_name': defn.name,
+            # 父接口名（接口继承关系，None 表示根），用于自动分配 tag。
+            'parent': defn.inherit.name if defn.inherit else None,
         }
       elif defn.cls == 'Dictionary':
         g_name_map[defn.name] = {
@@ -705,6 +849,10 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
             'class_name': defn.name,
             'iface_name': defn.name,
         }
+
+  # 按全量接口的继承关系自动分配 tag/max_subclass_tag，写入映射项并随
+  # 缓存持久化（见 _ComputeInterfaceTags）。
+  _AssignInterfaceTags()
 
   # 收集全部接口信息（--gen-info-file 用途），与映射一起写入缓存。
   global_names, exposed_constructs = _CollectGlobalInfo(parsed)

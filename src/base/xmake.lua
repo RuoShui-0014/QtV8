@@ -1,9 +1,8 @@
-add_requires("boost", { configs = { smart_ptr = true } })
-add_requires("spdlog", { configs = { header_only = true } })
 add_requires(
     "abseil",
     "simdutf"
 )
+add_requires("spdlog", { configs = { header_only = true, noexcept = true } })
 
 target("base")
     set_kind("static")

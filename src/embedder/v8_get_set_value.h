@@ -1,5 +1,7 @@
 #pragma once
 
+#include <v8.h>
+
 #include <concepts>
 #include <cstdint>
 #include <type_traits>
@@ -14,13 +16,6 @@
 #include "embedder/v8_binding.h"
 #include "embedder/v8_per_isolate_data.h"
 #include "embedder/v8_traits.h"
-#include "v8-container.h"
-#include "v8-isolate.h"
-#include "v8-local-handle.h"
-#include "v8-object.h"
-#include "v8-primitive.h"
-#include "v8-sandbox.h"
-#include "v8-value.h"
 
 namespace embd {
 
@@ -83,6 +78,10 @@ T* V8GetArgValue(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
 template <typename T, typename CallbackInfo>
   requires(std::is_base_of_v<DictionaryBase, T>)
 T* V8GetArgValue(const CallbackInfo& info, const v8::Local<v8::Value>& value) {
+  // 与 isolate 重载一致: 可空('?')参数传 JS null/undefined 时返回 nullptr。
+  if (value->IsNullOrUndefined()) {
+    return nullptr;
+  }
   return T::Create(
       ScriptState::ForRelevantRealm(info.GetIsolate(), info.This()), value);
 }
@@ -204,6 +203,11 @@ template <typename T>
   requires(std::is_same_v<T, embd::String>)
 embd::String V8GetArgValue(v8::Isolate* isolate,
                            const v8::Local<v8::Value>& value) {
+  // 可空('?')参数: JS null/undefined 转成 embd::String 的 Null 态
+  // (非可空参数在检查阶段已被 ArgItem 拒绝, 不会走到这里)。
+  if (value->IsNullOrUndefined()) {
+    return embd::String{nullptr};
+  }
   v8::String::Utf8Value utf8{isolate, value};
   return *utf8;
 }

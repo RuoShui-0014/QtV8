@@ -3,7 +3,6 @@
 #include <vector>
 
 #include "embedder/script_value.h"
-#include "v8-local-handle.h"
 
 namespace embd {
 

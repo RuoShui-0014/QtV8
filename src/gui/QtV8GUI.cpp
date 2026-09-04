@@ -17,7 +17,6 @@
 #include "gui/js_syntax_highlighter.h"
 #include "gui/qt_v8_thread.h"
 #include "gui/run_manager.h"
-#include "module/context_handle.h"
 #include "module/isolate_handle.h"
 #include "ui_QtV8GUI.h"
 

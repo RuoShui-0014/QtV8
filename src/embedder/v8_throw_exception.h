@@ -1,10 +1,9 @@
 #pragma once
 
+#include <v8.h>
+
 #include "base/config.h"
 #include "embedder/emb_string.h"
-#include "v8-forward.h"
-#include "v8-isolate.h"
-#include "v8-local-handle.h"
 
 namespace embd {
 

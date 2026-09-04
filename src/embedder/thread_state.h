@@ -4,6 +4,7 @@
 #include <v8.h>
 
 #include "base/config.h"
+#include "v8-cppgc.h"
 
 namespace cppgc {
 class AllocationHandle;

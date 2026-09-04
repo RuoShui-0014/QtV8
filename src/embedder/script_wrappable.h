@@ -9,7 +9,6 @@
 #include "embedder/thread_state.h"
 #include "embedder/wrapper_type_info.h"
 #include "v8-cppgc.h"
-#include "v8-traced-handle.h"
 
 namespace embd {
 

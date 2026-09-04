@@ -1,6 +1,5 @@
 #include "embedder/script_wrappable.h"
 
-#include "base/check.h"
 #include "embedder/wrapper_type_info.h"
 
 namespace embd {

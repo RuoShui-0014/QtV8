@@ -1,5 +1,4 @@
 add_requires(
-    "abseil",
     "simdutf"
 )
 
@@ -7,8 +6,8 @@ includes(path.join(os.projectdir(), "src/tools/xmake.lua"))
 
 target("interface")
     set_kind("static")
-    -- add_rules("json-gen-cpp")
-    add_rules("idl-gen-cpp", { cpp_namespace = "qtv8" })
+    -- add_rules("json.cxx")
+    add_rules("idl.cxx", { cxx_namespace = "qtv8" })
 
     add_includedirs(
         path.join(os.scriptdir(), "."),
@@ -20,10 +19,8 @@ target("interface")
     add_files(
         "**.cpp"
     )
-    -- add_files(
-    --     "**.json"
-    -- )
     add_files(
+        -- "**.json"
         "**.webidl"
     )
 
@@ -33,7 +30,6 @@ target("interface")
         { public = true }
     )
     add_packages(
-        "abseil",
         "simdutf",
         { public = true }
     )

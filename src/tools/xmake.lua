@@ -1,4 +1,4 @@
-rule("json-gen-cpp")
+rule("json.cxx")
     set_extensions(".json", ".json5")
 
     on_config(function (target)
@@ -142,7 +142,7 @@ rule("json-gen-cpp")
     -- end)
 rule_end()
 
-rule("idl-gen-cpp")
+rule("idl.cxx")
     set_extensions(".idl", ".webidl")
 
     on_config(function (target)
@@ -167,8 +167,7 @@ rule("idl-gen-cpp")
         end
 
         local root_dir = target:scriptdir()
-        -- 生成代码所在的 C++ 命名空间：目标可通过
-        local namespace = target:extraconf("rules", "idl-gen-cpp", "cpp_namespace")
+        local cxx_namespace = target:extraconf("rules", "idl.cxx", "cxx_namespace")
         -- 收集 .idl 与 .webidl 两种 Web IDL 源文件。
         local idl_files = {}
         for _, pattern in ipairs({ "**.idl", "**.webidl" }) do
@@ -208,7 +207,7 @@ rule("idl-gen-cpp")
                     "--input", json_file,
                     "--root-dir", root_dir,
                     "--output-dir", sourcefile_dir,
-                    "--namespace", namespace
+                    "--namespace", cxx_namespace
                 })
             end
         end

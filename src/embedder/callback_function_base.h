@@ -3,8 +3,6 @@
 #include "base/config.h"
 #include "cppgc/garbage-collected.h"
 #include "embedder/script_state.h"
-#include "v8-cppgc.h"
-#include "v8-isolate.h"
 #include "v8-traced-handle.h"
 #include "v8.h"  // IWYU pragma: keep
 

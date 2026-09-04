@@ -29,7 +29,7 @@ rule("base.config")
                 "/utf-8",
                 rtti and "/GR" or "/GR-",
                 exceptions and "/EHsc" or "/EHsc-",
-                { tools = { "clang_cl", "cl" } }
+                { tools = { "clang_cl", "cl" }, force = true }
             )
             target:add(
                 "cxflags",
@@ -51,7 +51,6 @@ rule("base.config")
         end
 
         if is_mode("release") then
-            target:set("policy","build.optimization.lto", true)
             target:add(
                 "cxflags",
                 "-Wno-unused-command-line-argument",

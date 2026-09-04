@@ -1,5 +1,7 @@
 #pragma once
 
+#include <v8.h>
+
 #include <cstdint>
 #include <type_traits>
 #include <vector>
@@ -12,10 +14,6 @@
 #include "embedder/script_value.h"
 #include "embedder/script_wrappable.h"
 #include "embedder/v8_binding.h"
-#include "v8-container.h"
-#include "v8-local-handle.h"
-#include "v8-object.h"
-#include "v8-primitive.h"
 
 namespace embd {
 

@@ -1,3 +1,5 @@
+#include <windows.h>
+
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
@@ -12,6 +14,10 @@ int main(int argc, char* argv[]) {
   auto file_sink{std::make_shared<spdlog::sinks::rotating_file_sink_mt>(
       "log/qtv8.log", 1024 * 1024 * 10, 3)};
 #ifdef DEBUG
+#ifdef OS_WIN
+  SetConsoleOutputCP(CP_UTF8);
+  SetConsoleCP(CP_UTF8);
+#endif
   auto console_sink{std::make_shared<spdlog::sinks::stdout_color_sink_mt>()};
   auto logger{std::make_shared<spdlog::logger>(
       "qtv8", spdlog::sinks_init_list{file_sink, console_sink})};

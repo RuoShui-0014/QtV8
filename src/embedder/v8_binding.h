@@ -7,7 +7,6 @@
 #include "embedder/emb_string.h"
 #include "embedder/version_macros.h"
 #include "embedder/wrapper_type_info.h"
-#include "v8-isolate.h"
 
 namespace embd {
 

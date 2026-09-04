@@ -1,23 +1,23 @@
 #include "embedder/v8_initialize.h"
 
-#include <iostream>
+#include "spdlog/spdlog.h"
 
 namespace embd {
 
 void V8Initialize::FatalErrorCallback(const char* location,
                                       const char* message) {
-  std::cerr << "========== V8 FATAL ERROR ==========" << std::endl;
+  SPDLOG_ERROR("========== V8 FATAL ERROR ==========");
 
   if (location) {
-    std::cerr << "Location: " << location << std::endl;
+    SPDLOG_ERROR("Location: {}", location);
   }
 
   if (message) {
-    std::cerr << "Message: " << message << std::endl;
+    SPDLOG_ERROR("Message: {}", message);
   }
 
-  std::cerr << "This is a fatal error. The application may crash." << std::endl;
-  std::cerr << "====================================" << std::endl;
+  SPDLOG_ERROR("This is a fatal error. The application may crash.");
+  SPDLOG_ERROR("====================================");
 }
 
 v8::MaybeLocal<v8::Value> V8Initialize::PrepareStackTraceCallback(

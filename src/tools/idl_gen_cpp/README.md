@@ -118,7 +118,27 @@ interface Event { ... };
 | `sequence<T>` / `FrozenArray<T>` | `std::vector<T>`（对象元素为 `T*`） |
 | `Promise<T>` | `embd::ScriptPromise<T>` |
 | `record<K, V>` | `std::vector<std::pair<embd::String, V>>` |
-| 联合类型 / 可空 `?` | `embd::ScriptValue` / 保持原类型 |
+| 联合类型 | `embd::ScriptValue` |
+| 可空 `?`（`DOMString?` / `Foo?` 等） | 保持原类型 |
+
+### 可空类型（`?`）的绑定行为
+
+`?` 不改变 C++ 类型，但生成的 V8 桥接代码会消费 `TypeNode.nullable` 信息
+（与 json 工具链的 `string?` 行为一致）：
+
+- **参数 / 属性值**：可空字符串（`DOMString?`/`ByteString?`/`USVString?`）与
+  对象/接口/字典/回调类型（`Foo?`）的参数检查使用 `embd::NullableArgItem`
+  —— JS `null`/`undefined` 合法，转换层把 null 转成 `embd::String` 的 Null 态
+  或空指针（`nullptr`），供 C++ 实现读取；
+- **返回值**：可空字符串返回值以 `embd::V8ReturnValue::kNullable` 设置，
+  使 `embd::String` 的 Null 态转成 JS `null`；对象/接口类型本身是指针
+  （`nullptr` → JS `null`），无需标记；
+- **数值/复合类型在 C++ 侧没有 null 表示**：`?` 不改变其参数检查与返回设置
+  （JS `null` 仍按类型错误抛 `TypeError`）。
+
+对应 embedder 运行时见 `src/embedder/check_argument.h` 与
+`src/embedder/v8_get_set_value.h`；生成器行为测试见
+`gen_cpp_binding_nullable_test.py`。
 
 ## 接口信息缓存（interface_name_map.json）
 
@@ -132,9 +152,36 @@ interface Event { ... };
 | `__exposed_constructs__` | 暴露关系 `{目标接口名: [[接口名, class_name], ...]}` |
 | `__files__` | 参与收集的 `.idl` 文件快照 `{相对路径: mtime}` |
 
+各 `v8_interface` 映射项除 `type/file_name/class_name/iface_name` 外还带
+`parent`（父接口名，`: Parent` 继承关系的来源）以及自动分配的 `tag` /
+`max_subclass_tag`（见"tag 自动分配"一节），供单文件生成时直接使用。
+
 缓存失效检测基于**文件快照对比**：新增 / 修改 / **删除** 任一 `.idl` 文件都会改变快照，
-触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存自动重建。
+触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存（无保留键，或
+`v8_interface` 项缺少 `parent`/`tag`/`max_subclass_tag`）自动重建。
 单文件生成时通过 `load_interface_info()` 读取缓存，无需重新解析全部 `.idl`。
+
+## tag 自动分配（kThisTag / kMaxSubclassTag）
+
+每个接口绑定类（`V8{Name}`）在 V8 cppgc 堆上占有一个 `v8::CppHeapPointerTag`
+（`kThisTag`），并声明覆盖自身及全部子孙的 tag 区间
+`[kThisTag, kMaxSubclassTag]`（`kTagRange`）。V8 解包
+（`v8::Object::Unwrap` → `ToWrappableUnsafe`）用该区间校验对象类型，因此 tag
+必须与接口继承关系一致：父接口区间覆盖全部子孙、各接口区间互不重叠。
+
+生成 `v8_{name}.h` 时，`kThisTag` / `kMaxSubclassTag` **按接口继承关系自动生成**，
+无需（也不应）手工指定：
+
+- `build_name_map`（`--gen-info-file`）解析全部 `.idl`/`.webidl` 后，按**接口继承
+  森林**做一次 DFS 前序遍历（根与兄弟节点都按接口名排序），第 n 个访问到的接口
+  `tag = n + 256`（0..255 预留给 embedder / 手工类）；
+- `max_subclass_tag` = 子树（含自身）内最大 tag；
+- 结果写入 `interface_name_map.json`（各接口的 `parent`/`tag`/`max_subclass_tag`
+  字段），单文件生成时从缓存读取，保证所有文件编号一致。
+
+> 与 json 工具链使用同一套算法与排序，因此同名的 `.webidl` / `.json` 接口
+> （继承关系相同）生成完全相同的 tag；新增/删除接口后任一文件变更都会让
+> 缓存重建并整体重新分配，编号自动保持一致。
 
 ## idl_ast.py：AST 的两种输出格式
 

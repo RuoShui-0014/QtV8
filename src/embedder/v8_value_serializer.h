@@ -1,6 +1,6 @@
 #pragma once
 
-#include "v8-value-serializer.h"
+#include <v8.h>
 
 namespace embd {
 

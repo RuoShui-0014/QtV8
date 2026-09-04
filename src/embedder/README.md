@@ -39,9 +39,7 @@
   "namespace": "dweb",
   "interface": {
     "name": "Headers",
-    "parent": null,
-    "tag": 500,              // v8::CppHeapPointerTag，DFS 分配，参考同目录其他接口
-    "max_subclass_tag": 500,
+    "parent": null,          // v8::CppHeapPointerTag 的 tag/max_subclass_tag 由生成器按继承关系自动分配
     "SymbolIterator": true,
   },
   "constructor": { "args": [ "optional any" ] },
@@ -157,7 +155,7 @@ struct WrapperTypeInfo final {
 };
 ```
 
-- **tag 分配**：对继承树做 DFS，`tag = DFS 序号 + 256`，`max_subclass_tag` 为子树最大 tag。范围必须连续，V8 解包（`v8::Object::Unwrap`）依赖该范围做类型校验。参考 `build-fix.md`。
+- **tag 分配**：对接口继承森林做 DFS 前序编号（同层按接口名排序），`tag = DFS 序号 + 256`，`max_subclass_tag` 为子树最大 tag。范围必须连续且父子区间互不重叠，V8 解包（`v8::Object::Unwrap`）依赖该范围做类型校验。该分配由绑定生成器自动完成（`src/tools/idl_gen_cpp` 与 `json_gen_cpp` 的 `gen_cpp_binding.py`），各接口的 `parent` 声明正确即可，无需手工填 tag。
 - **模板获取**：
 
 ```cpp
@@ -367,6 +365,12 @@ embd::CheckOptionArgs<embd::ArgItem<A>, embd::ArgItem<B>>(info);
 ```
 
 检查失败时自动抛出 `TypeError`（消息来自 `ArgItem<T>::Error(i)`）并 `return`。
+
+**可空类型参数**（Web IDL `?`，如 `DOMString?` / `Foo?`）：生成代码使用
+`embd::NullableArgItem<T>` 代替 `ArgItem<T>` —— JS `null`/`undefined` 也合法，
+随后由 `V8GetArgValue<T>` 转成 T 的"空值"（`embd::String` 的 Null 态 /
+指针 `nullptr`）。仅对 C++ 边界能表达 null 的类型使用（字符串与对象/接口/
+字典/回调类型）；数值等类型没有 null 表示，仍走严格 `ArgItem<T>`。
 
 ### 4.2 `V8GetArgValue<T>` —— JS → C++
 
@@ -761,7 +765,7 @@ embd::ObjectAddFunction(global_object, "myFunc", 1, MyFuncCallback);
 1. **对象分配**：Web 对象一律用 `MakeThreadCppgcObject<T>`；不要在栈上创建 `ScriptWrappable` 子类。
 2. **句柄安全**：`v8::Local` 只在 `HandleScope` 内有效；需要长期持有用 `TracedReference`/`ScopeHandle`/`Persistent`。
 3. **只在主线程/isolate 线程操作 V8**；后台线程拿到结果后用 `WrapCallbackInScriptScope` 或投递任务回到正确线程。
-4. **tag 分配**：新增接口的 `tag/max_subclass_tag` 要与继承树一致（DFS 连续范围），否则 `Unwrap` 类型检查失败。
+4. **tag 分配**：`tag/max_subclass_tag` 由生成器按继承关系自动分配（DFS 连续范围）；只改 `parent` 声明、不要手工改 tag 字段，否则与全量自动分配冲突导致 `Unwrap` 类型检查失败。
 5. **先跑生成再编译**：改动 JSON 后由 xmake 增量生成；手工新建接口类需确保对应 `v8_*.cpp` 已生成，否则链接报 `wrapper_type_info_` 未定义。
 6. **Windows 宏冲突**：类成员名可能与 Windows 对象式宏冲突（`GetMessage/SetPort/GetClassName` 等），生成器已做 `#undef` + 括号包裹处理；手写代码也注意 `#undef`（见 `build-fix.md`）。
 7. **异常对象依赖注入**：`ExceptionState::ThrowDOMException` 需先 `SetCreateDOMExceptionFunction`（core 层注册），否则无法创建 `DOMException`。

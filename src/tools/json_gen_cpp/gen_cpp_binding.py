@@ -32,6 +32,99 @@ def _json_file_snapshot(root_dir: Path) -> dict:
             pass
     return snapshot
 
+
+#
+# CppHeapPointerTag 自动分配（基于接口继承关系）
+#
+# 与 idl_gen_cpp/gen_cpp_binding.py 完全同构（保持单一语义源）：
+# 每个 Web 接口绑定类（V8{Name}）在 V8 cppgc 堆上占有一个
+# v8::CppHeapPointerTag（kThisTag），并声明覆盖自身及全部子孙的 tag 区间
+# [kThisTag, kMaxSubclassTag]（kTagRange）。V8 解包（v8::Object::Unwrap →
+# ToWrappableUnsafe）会用该区间校验对象类型，因此 tag 必须与接口继承关系
+# 一致 —— 父接口的区间要覆盖全部子孙接口，各接口区间互不重叠、连续。
+#
+# 做法：对整棵接口继承森林做一次 DFS 前序遍历（根与兄弟节点都按接口名
+# 排序，保证 json / idl 两条工具链在任意构建环境下产出完全相同的编号），
+# 第 n 个访问到的接口 tag = n + _TAG_OFFSET；每个接口的 max_subclass_tag
+# 取其子树（含自身）内的最大 tag。低编号区（0..255）预留给 embedder 与
+# 手工实现的类（如 addon web 的 16..23），故 _TAG_OFFSET = 256 —— 首个
+# 接口从 257 开始。
+#
+# 注意：接口定义文件里的 "tag" / "max_subclass_tag" 字段不再参与生成
+# （保留读取仅为缓存缺失时的兼容回退）。
+_TAG_OFFSET = 256
+
+
+def _ComputeInterfaceTags(interface_parents: dict) -> dict:
+    """DFS tag allocation over the whole interface inheritance forest.
+
+    interface_parents: {interface name: parent interface name or None}.
+    Returns: {interface name: (tag, max_subclass_tag)} — every interface gets
+    a unique tag and max_subclass_tag is the largest tag of its subtree.
+    """
+    interface_names = set(interface_parents)
+    children = {}
+    for name, parent in interface_parents.items():
+        if parent not in interface_names:
+            # 父接口不在本工具链的接口集合内（如手写 C++ 基类）：按根处理，
+            # 其子树保持连续编号。
+            parent = None
+        children.setdefault(parent, []).append(name)
+
+    tag_of = {}
+    max_of = {}
+    counter = 0
+
+    def dfs(root: str) -> None:
+        nonlocal counter
+        if root in tag_of:
+            return  # 防御环继承等异常数据：每个接口只编号一次。
+        counter += 1
+        tag = counter + _TAG_OFFSET
+        tag_of[root] = tag
+        subtree_max = tag
+        for child in sorted(children.get(root, ())):
+            dfs(child)
+            if max_of[child] > subtree_max:
+                subtree_max = max_of[child]
+        max_of[root] = subtree_max
+
+    for root in sorted(children.get(None, ())):
+        dfs(root)
+    # 防御：环等异常数据会从根集合漏掉部分接口，兜底补发编号，保证全覆盖。
+    for name in sorted(interface_names):
+        dfs(name)
+    return {name: (tag_of[name], max_of[name]) for name in interface_names}
+
+
+def _AssignInterfaceTags() -> None:
+    """按继承关系给 g_name_map 中的全部 v8_interface 分配 tag。
+
+    分配结果写入各接口的映射项，随 interface_name_map.json 一起缓存；
+    单文件生成时直接从缓存读取（见 generate_v8_bindings_header）。
+    """
+    interface_parents = {
+        name: info.get("parent")
+        for name, info in g_name_map.items()
+        if info.get("type") == "v8_interface"}
+    for name, (tag, max_subclass_tag) in _ComputeInterfaceTags(interface_parents).items():
+        g_name_map[name]["tag"] = tag
+        g_name_map[name]["max_subclass_tag"] = max_subclass_tag
+
+
+def _CacheHasInterfaceTags(data: dict) -> bool:
+    """True 当缓存里每个 v8_interface 都带自动分配的 parent/tag 字段。
+
+    旧格式缓存缺少这些字段（尚无按继承关系自动分配的结果），需要重建。
+    """
+    for info in data.values():
+        if not isinstance(info, dict) or info.get("type") != "v8_interface":
+            continue
+        if not all(key in info for key in ("parent", "tag", "max_subclass_tag")):
+            return False
+    return True
+
+
 def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
     global g_name_map, g_exposed_constructs
 
@@ -42,9 +135,10 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
         try:
             with open(cache_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            # 旧格式缓存（无暴露信息或文件快照）：重建。
+            # 旧格式缓存（无暴露信息 / 文件快照 / 自动分配的 tag）：重建。
             needs_rebuild = ("__exposed_constructs__" not in data
-                             or data.get(INFO_FILES) != _json_file_snapshot(root_dir))
+                             or data.get(INFO_FILES) != _json_file_snapshot(root_dir)
+                             or not _CacheHasInterfaceTags(data))
             if not needs_rebuild:
                 g_exposed_constructs = data.get("__exposed_constructs__", {})
                 g_name_map = {k: v for k, v in data.items()
@@ -80,6 +174,8 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
                     "class_name": class_name,
                     "iface_name": iface_name,
                     "structs": structs,
+                    # 父接口名（接口继承关系，null 表示根），用于自动分配 tag。
+                    "parent": data.get("interface", {}).get("parent"),
                 }
                 # LegacyNoInterfaceObject: 没有构造函数接口，Exposed 失效，
                 # 不作为暴露源收集（同 idl_gen_cpp 的 [LegacyNoInterfaceObject]）。
@@ -100,6 +196,12 @@ def build_name_map(root_dir: Path = None, out_dir: Path = None) -> dict:
             if g_name_map.get(target, {}).get("type", "") == "v8_interface":
                 g_exposed_constructs.setdefault(target, []).append(
                     (iface_name, class_name))
+
+    # ── 按全量接口的继承关系自动分配 tag/max_subclass_tag ──
+    # 写入各接口映射项并随缓存持久化（见 _ComputeInterfaceTags）；
+    # 单文件生成时从缓存读取，接口文件里的 "tag"/"max_subclass_tag"
+    # 字段不再参与生成。
+    _AssignInterfaceTags()
 
     # ── 写入缓存 (先写临时文件再原子替换, 避免并行构建时竞态) ──
     try:
@@ -205,7 +307,10 @@ class InterfaceDef:
         for exposed_name, exposed_class in g_exposed_constructs.get(self.name, []):
             dependencies.append(exposed_name)
         dependencies = list(set(dependencies))
-        self.dependencies = [item for item in dependencies if item and item != self.name]
+        # 排序保证依赖头 include 顺序确定（set 迭代顺序随进程哈希随机，
+        # 会导致同样的输入生成不同字节的 .cpp；idl 工具链同款排序）。
+        self.dependencies = sorted(item for item in dependencies
+                                   if item and item != self.name)
 
 # ──────────────────────────────────────────────────────────────────────
 # Code generation
@@ -225,6 +330,13 @@ def handler_key(idl_type):
 def generate_v8_bindings_header(defn: InterfaceDef) -> str:
     """Generate v8_{name}.h — includes both raw and v8_ dep headers."""
     class_name = defn.class_name
+    # tag/max_subclass_tag 由 build_name_map 按全量接口的继承关系自动分配
+    # （见 _ComputeInterfaceTags），以接口名为键缓存在 interface_name_map.json，
+    # 单文件生成时从 g_name_map 读取；映射缺失（独立生成不在根目录内的文件等
+    # 场景）时回退到定义文件中的显式 tag 字段。
+    info = g_name_map.get(defn.name, {})
+    tag = info.get("tag", defn.tag)
+    max_subclass_tag = info.get("max_subclass_tag", defn.max_subclass_tag)
     callbacks = []
     for prop in defn.handlers:
         idl_type = prop.get("type")
@@ -251,8 +363,8 @@ def generate_v8_bindings_header(defn: InterfaceDef) -> str:
     return cleanup_spacing(V8_HEADER_TEMPLATE.format(
         namespace=defn.namespace,
         class_name=class_name,
-        tag=defn.tag,
-        max_subclass_tag=defn.max_subclass_tag,
+        tag=tag,
+        max_subclass_tag=max_subclass_tag,
         handler_callbacks="\n".join(callbacks),
     ))
 
@@ -298,7 +410,11 @@ def generate_struct_header(defn: InterfaceDef, struct: dict) -> str:
     for item in struct.get("fields", []):
         property_name = item.get("name", "_")
         property_type = item.get("type", "bool")
-        cpp_type = get_type_cpp(property_type)
+        # 类型解析为 IDLType 对象(见 type_map.py): absolute_name 取绝对类型名
+        # (剥去 optional 前缀/复合包装/"?" 可空), 因此 "Foo?" 与 "Foo" 生成的
+        # C++ 成员一致(可空不改变 C++ 类型, 与 idl 工具链相同)。
+        type_info = IDLType(property_type)
+        cpp_type = type_info.cpp_type()
         default_value = item.get("default_value", "")
         if cpp_type == "embd::String":
             deps_headers.append("#include \"embedder/emb_string.h\"")
@@ -307,10 +423,13 @@ def generate_struct_header(defn: InterfaceDef, struct: dict) -> str:
             deps_headers.append("#include \"embedder/v8_traits.h\"")
         elif cpp_type == "embd::ScriptValue":
             deps_headers.append("#include \"embedder/script_value.h\"")
-        if item.get("type", "") in defn.dependencies:
-            default_value = ""
-        if not is_base_idl_type(get_absolute_idl_type(property_type)):
-            declaration_class.append(f"class {property_type};")
+        absolute_type = type_info.absolute_name()
+        if absolute_type in defn.dependencies:
+            default_value = ""  # 接口/结构体类型的成员没有可写死的默认值
+        if absolute_type and not is_base_idl_type(absolute_type):
+            # 自定义类型(接口/结构体)字段: 前置声明 + cppgc::Member 托管;
+            # 数组(vector)按值存放指针元素, 不包 Member(见 generate_struct_source)。
+            declaration_class.append(f"class {absolute_type};")
             if not is_array_type(property_type):
                 cpp_type = f"cppgc::Member<{cpp_type}>"
         properties.append(f"{cpp_type} {property_name}{f"{{{default_value}}}" if default_value else ""};")
@@ -333,10 +452,14 @@ def generate_struct_source(defn: InterfaceDef, struct: dict) -> str:
     for item in struct.get("fields", []):
         property_name = item.get("name", "_")
         property_type = item.get("type", "undefined")
-        if not is_base_idl_type(property_type):
-            deps_headers.append(f"#include \"{get_name_lowercase(property_type, "")}.h\"")
+        type_info = IDLType(property_type)
+        absolute_type = type_info.absolute_name()
+        if absolute_type and not is_base_idl_type(absolute_type):
+            # 自定义类型字段依赖其头文件; include 以绝对类型名为准
+            # (支持可空 "Foo?" 与复合类型字段)。
+            deps_headers.append(f"#include \"{get_name_lowercase(absolute_type, "")}.h\"")
         template_type = ""
-        if not is_base_idl_type(get_absolute_idl_type(property_type)):
+        if absolute_type and not is_base_idl_type(absolute_type):
             if is_array_type(property_type):
                 pass
             else:
@@ -365,21 +488,30 @@ def generate_struct_source(defn: InterfaceDef, struct: dict) -> str:
 
 
 # need: 根据idl类型分别返回c++必要参数和可选类型，
+# 每项附带 nullable_arg: 该参数是否可空且 C++ 边界可表达 null("string?"/"Foo?",
+# 见 type_map.is_nullable_arg_type)——参数检查将放行 JS null/undefined。
 def get_args_cpp_type(idl_args_type: list = []) -> tuple:
     require_args = []
     option_args = []
     for arg in idl_args_type:
+        nullable_arg = is_nullable_arg_type(arg)
         if is_optional_type(arg):
-            option_args.append({"idl": get_optional_type(arg), "cpp": get_type_cpp(arg)})
+            option_args.append({"idl": get_optional_type(arg),
+                                "cpp": get_type_cpp(arg),
+                                "nullable_arg": nullable_arg})
         else:
-            require_args.append({"idl": arg, "cpp": get_type_cpp(arg)})
+            require_args.append({"idl": arg, "cpp": get_type_cpp(arg),
+                                 "nullable_arg": nullable_arg})
     return require_args, option_args, 
 
 # need: 生成必要参数检查代码
+# 可空参数("string?"/"Foo?")使用 embd::NullableArgItem(见 check_argument.h):
+# JS null/undefined 合法, 由 V8GetArgValue 转成 Null 态字符串/空指针。
 def gen_check_require_args(require_args: list = []) -> str:
     check_items = []
     for arg in require_args:
-        check_items.append(f"embd::ArgItem<{arg["cpp"]}>")
+        nullable = "Nullable" if arg.get("nullable_arg", False) else ""
+        check_items.append(f"embd::{nullable}ArgItem<{arg["cpp"]}>")
     check_args = ", ".join(check_items)
     check_block = f"if (!embd::CheckRequireArgs<{check_args}>(info)) {{ return; }}\n" if check_args else ""
     return check_block
@@ -426,7 +558,8 @@ def _make_construct_call(defn: InterfaceDef, prop: map, require_args: list, opti
             lines.append(f"receiver->AssociateWithWrapper(isolate, v8_receiver);")
             lines.append(f"}}")
             break
-        check_item = f"embd::ArgItem<{arg_type["cpp"]}>"
+        nullable = "Nullable" if arg_type.get("nullable_arg", False) else ""
+        check_item = f"embd::{nullable}ArgItem<{arg_type["cpp"]}>"
         var_arg = f"arg{i}"
         lines.append(f"if (!embd::CheckOptionArg<{i}, {check_item}>(info)) {{return;}}")
         lines.append(f"auto&& {var_arg}{{embd::V8GetArgValue<{arg_type["cpp"]}>(info, info[{i}])}};")
@@ -449,6 +582,11 @@ def _make_operation_call(defn: InterfaceDef, prop: map, require_args: list, opti
     ret = prop.get("return")
     return_type = get_type_cpp(ret) if ret else "void"
     no_return = not return_type or return_type == "void"
+    # 可空字符串返回值("string?"): C++ 值为 Null 态时以 kNullable 设置成 JS null
+    # (embd::String 的对应重载见 embedder/v8_get_set_value.h; 对象类型本身是指针)。
+    nullable_suffix = ", embd::V8ReturnValue::kNullable" if is_nullable_string_type(ret) else ""
+    set_result = ("" if no_return
+                  else f"embd::V8SetReturnValue(info, result{nullable_suffix});")
     rename = prop.get("rename", "")
     pascal = to_pascal_case(rename if rename else prop.get("name", "_"))
     pascal = f"Static{pascal}" if prop.get("static", False) else pascal
@@ -477,7 +615,7 @@ def _make_operation_call(defn: InterfaceDef, prop: map, require_args: list, opti
     else:
         lines.append(f"auto&& result{{{caller}{pascal}({', '.join(call_names)})}};")
     lines.append(f"if (exception_state.HadException()) {{ return; }}" if exception_state else "")
-    lines.append("" if no_return else f"embd::V8SetReturnValue(info, result);")
+    lines.append(set_result)
     lines.append("return;\n}" if len(option_args) else "")
 
     for arg_type in option_args:
@@ -490,10 +628,11 @@ def _make_operation_call(defn: InterfaceDef, prop: map, require_args: list, opti
             else:
                 lines.append(f"auto&& result{{{caller}{pascal}({', '.join(call_names)})}};")
             lines.append(f"if (exception_state.HadException()) {{ return; }}" if exception_state else "")
-            lines.append("" if no_return else f"embd::V8SetReturnValue(info, result);")
+            lines.append(set_result)
             lines.append(f"}}")
             break
-        check_item = f"embd::ArgItem<{arg_type["cpp"]}>"
+        nullable = "Nullable" if arg_type.get("nullable_arg", False) else ""
+        check_item = f"embd::{nullable}ArgItem<{arg_type["cpp"]}>"
         var_arg = f"arg{i}"
         lines.append(f"\nif (!embd::CheckOptionArg<{i}, {check_item}>(info)) {{return;}}")
         lines.append(f"auto&& {var_arg}{{embd::V8GetArgValue<{arg_type["cpp"]}>(info, info[{i}])}};")
@@ -505,7 +644,7 @@ def _make_operation_call(defn: InterfaceDef, prop: map, require_args: list, opti
         else:
             lines.append(f"auto&& result{{{caller}{pascal}({', '.join(call_names)})}};")
         lines.append(f"if (exception_state.HadException()) {{ return; }}" if exception_state else "")
-        lines.append("" if no_return else f"embd::V8SetReturnValue(info, result);")
+        lines.append(set_result)
         lines.append("return;\n}")
     return "\n".join(lines)
 
@@ -530,7 +669,10 @@ def _make_getter_call(prop: map) -> tuple:
     rename = prop.get("rename", "")
     pascal = f"Get{to_pascal_case(rename if rename else prop.get("name", "_"))}"
     lines.append(f"auto&& return_value{{receiver->{pascal}({", ".join(call_names)})}};")
-    lines.append("embd::V8SetReturnValue(info, return_value);")
+    # 可空字符串返回值("string?"): 以 kNullable 设置, 使 Null 态转成 JS null。
+    nullable_suffix = (", embd::V8ReturnValue::kNullable"
+                       if is_nullable_string_type(prop.get("return")) else "")
+    lines.append(f"embd::V8SetReturnValue(info, return_value{nullable_suffix});")
     return "\n".join(lines)
 
 # need: 
@@ -584,7 +726,8 @@ def gen_binding_callbacks(defn: InterfaceDef) -> str:
         defn.ref_table.append(f"reinterpret_cast<intptr_t>({class_name}{pascal}AttributeGetterCallback)")
         if not prop.get("readonly", False):
             idl = prop.get("return", "undefined")
-            return_type = {"idl": idl, "cpp": get_type_cpp(idl)}
+            return_type = {"idl": idl, "cpp": get_type_cpp(idl),
+                           "nullable_arg": is_nullable_arg_type(idl)}
             check_block = gen_check_require_args([return_type])
             call_block= _make_setter_call(prop)
             parts.append(ATTR_SETTER.format(
@@ -748,7 +891,8 @@ def gen_setter_call_block(prop: map) -> str:
         lines.append(f"embd::String property{{embd::V8GetArgValue<embd::String>(info, v8_property_name)}};")
     call_names.append("property")
     set_type = get_args_cpp_type([prop.get("arg", "")])[0][0]
-    lines.append(f"if (!embd::CheckArg<embd::ArgItem<{set_type["cpp"]}>>(isolate, v8_property_value)) {{ return v8::Intercepted::kYes; }}")
+    set_item = ("Nullable" if set_type.get("nullable_arg", False) else "")
+    lines.append(f"if (!embd::CheckArg<embd::{set_item}ArgItem<{set_type["cpp"]}>>(isolate, v8_property_value)) {{ return v8::Intercepted::kYes; }}")
     lines.append(f"auto&& value{{embd::V8GetArgValue<{set_type["cpp"]}>(info, v8_property_value)}};")
     call_names.append("value")
     lines.append(f"auto&& result{{receiver->{handler_name(prop.get("type"))}Setter({', '.join(call_names)})}};")

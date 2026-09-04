@@ -99,33 +99,9 @@ def get_name_lowercase(iface_name: str, class_name: str) -> str:
     name = class_name if class_name else iface_name
     return to_lowercase(name)
 
-def get_define_cpp_type(idl_type: str, is_arg = True) -> str:
-    idl_type = "undefined" if not idl_type else idl_type
-    if is_optional_type(idl_type):
-        idl_type = get_optional_type(idl_type)
-    cpp_type = ""
-    if is_base_idl_type(idl_type):
-        cpp_type = get_cpp_type_by_idl(idl_type)
-        if is_arg and cpp_type == "embd::String":
-            cpp_type = "const embd::String&"
-        if is_arg and cpp_type == "std::vector<embd::ScriptValue>":
-            cpp_type = "const std::vector<embd::ScriptValue>&"
-        return cpp_type
-    else:
-        if is_function_type(idl_type):
-            idl_type = get_function_type(idl_type)
-            return get_cpp_type_by_idl(idl_type) + "*"
-        elif is_promise_type(idl_type):
-            idl_type = get_promise_type(idl_type)
-            return f"embd::ScriptPromise<{get_cpp_type_by_idl(idl_type)}>"
-        elif is_array_type(idl_type):
-            idl_type = get_array_type(idl_type)
-            if is_arg:
-                return f"const std::vector<{get_cpp_type_by_idl(idl_type)}{"" if is_base_idl_type(idl_type) else "*"}>&"
-            else:
-                return f"std::vector<{get_cpp_type_by_idl(idl_type)}{"" if is_base_idl_type(idl_type) else "*"}>"
-        return get_cpp_type_by_idl(idl_type) + "*"
-    
+# get_define_cpp_type 已移入 type_map.py(对象化解析后由 IDLType.define_cpp_type /
+# get_define_cpp_type 提供, 支持 "?" 可空类型), 这里通过 `from type_map import *` 引入。
+
 def generate_cpp_header(defn: InterfaceDef) -> str:
     global g_name_map
     class_name = defn.class_name

@@ -8,8 +8,6 @@
 #include "embedder/v8_per_context_data.h"
 #include "embedder/version_macros.h"
 #include "embedder/wrapper_type_info.h"
-#include "v8-cppgc.h"
-#include "v8-persistent-handle.h"
 
 namespace embd {
 

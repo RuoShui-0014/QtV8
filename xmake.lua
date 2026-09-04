@@ -25,7 +25,7 @@ add_rules(
     {
         rtti = true,
         exceptions = true,
-        unused_result = true
+        unused_result = false
     }
 )
 
@@ -36,7 +36,9 @@ includes("src/interface")
 includes("src/run_loop")
 
 target("QtV8")
+    set_kind("binary")
     add_rules("qt.widgetapp_static")
+    set_values("windows.subsystem", "console")
     -- if is_mode("release") then 
     --     set_policy("windows.manifest.uac", "admin")
     -- end 

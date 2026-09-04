@@ -1,10 +1,8 @@
 #pragma once
 
-#include <v8-cppgc.h>
 #include <v8.h>
 
 #include "embedder/version_macros.h"
-#include "v8-template.h"
 
 namespace embd {
 
