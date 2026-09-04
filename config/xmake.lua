@@ -29,7 +29,7 @@ rule("base.config")
                 "/utf-8",
                 rtti and "/GR" or "/GR-",
                 exceptions and "/EHsc" or "/EHsc-",
-                { tools = { "clang_cl", "cl" }, force = true }
+                { tools = { "clang_cl", "cl" } }
             )
             target:add(
                 "cxflags",

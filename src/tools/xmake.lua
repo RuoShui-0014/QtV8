@@ -1,11 +1,19 @@
-rule("json.cxx")
+rule("json.cxx", function () 
     set_extensions(".json", ".json5")
 
-    on_config(function (target)
-        import("core.base.json")
+    on_prepare_files(function (target, jobgraph, sourcebatch, opt)
+        if target:sourcebatches()["json.cxx"] == nil then
+            return
+        end
 
-        local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "json")
-        local script_dir = path.join(os.projectdir(), "src/tools/json_gen_cpp")
+        local output_dir = path.join(target:autogendir(), "rules/v8/json")
+        if not os.isdir(output_dir) then 
+            os.mkdir(output_dir)
+        end
+        target:add("includedirs", output_dir, { public = true })
+
+        local root_dir = target:scriptdir()
+        local script_dir = path.join(os.scriptdir(), "json_gen_cpp")
         local script_main = path.join(script_dir, "gen_cpp_binding.py")
         local script_deps = {
             script_main,
@@ -14,235 +22,191 @@ rule("json.cxx")
             path.join(script_dir, "utils.py")
         }
 
-        local gen_mtime = 0
-        for _, dep in ipairs(script_deps) do
-            local mtime = os.mtime(dep)
-            if mtime and mtime > gen_mtime then
-                gen_mtime = mtime
-            end
-        end
+        import("core.project.depend")
+        import("utils.progress")
 
-        local root_dir = target:scriptdir()
-        local json_files = {}
-        for _, pattern in ipairs({ "**.json", "**.json5" }) do
-            for _, file in ipairs(os.files(path.join(root_dir, pattern))) do
-                table.insert(json_files, file)
-            end
-        end
-
-        os.mkdir(sourcefile_dir)
-
-        os.execv("python", { script_main, "--gen-info-file", "--root-dir", root_dir, "--output-dir", sourcefile_dir })
-
-        -- interface_name_map.json 由 --gen-info-file 生成，包含跨文件的接口信息
-        -- （暴露关系等）。任一 .json 变更都会使其重建（mtime 变新），因此某个
-        -- json 的修改（如 event.json 的 LegacyNoInterfaceObject）会导致其他
-        -- json 生成的源文件（如 v8_dao.cpp）也需要重新生成，避免编译缓存下
-        -- dao.json 不重新生成的 bug。
-        local info_file = path.join(sourcefile_dir, "interface_name_map.json")
-        local info_mtime = os.mtime(info_file) or 0
-
-        for _, json_file in ipairs(json_files) do
-            local source_h = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".h")
-            local source_cpp = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".cpp")
-            local need_gen = false
-            if not os.isfile(source_cpp) or not os.isfile(source_h) then
-                need_gen = true
-            else
-                local json_mtime = os.mtime(json_file) or 0
-                local source_mtime = os.mtime(source_cpp) or 0
-                if json_mtime > source_mtime or gen_mtime > source_mtime
-                   or info_mtime > source_mtime then
-                    need_gen = true
-                end
-            end
-            if need_gen then
-                cprint("${color.build.object}generating.v8 %s", json_file)
-                os.execv("python", { script_main, "--input", json_file, "--root-dir", root_dir, "--output-dir", sourcefile_dir })
-            end
-        end
-
-        -- 添加头文件目录
-        target:add("includedirs", sourcefile_dir, { public = true })
-        -- 根据 interface_name_map.json 文件
-        local interface_info = json.loadfile(path.join(sourcefile_dir, "interface_name_map.json"))
-        for key, value in pairs(interface_info) do
-            if value.type == "v8_interface" then
-                local source_h = path.join(sourcefile_dir, "v8_" .. value.file_name .. ".h")
-                if os.isfile(source_h) then
-                    target:add("headerfiles", source_h)
-                end
-                local source_cpp = path.join(sourcefile_dir, "v8_" .. value.file_name .. ".cpp")
-                if os.isfile(source_cpp) then
-                    target:add("files", source_cpp)
-                end
-            elseif value.type == "v8_struct" then
-                local source_h = path.join(sourcefile_dir, value.file_name .. ".h")
-                if os.isfile(source_h) then
-                    target:add("headerfiles", source_h)
-                end
-                local source_cpp = path.join(sourcefile_dir, value.file_name .. ".cpp")
-                if os.isfile(source_cpp) then
-                    target:add("files", source_cpp)
-                end
-            end
-        end
-    end)
-
-    on_clean(function (target)
-        local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "json")
-        if os.isdir(sourcefile_dir) then
-            os.rmdir(sourcefile_dir)
-        end
-    end)
-
-    -- on_config(function (target)
-    --     local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "json")
-    --     if not os.isdir(sourcefile_dir) then
-    --         os.mkdir(sourcefile_dir)
-    --     end
-    --     target:add("includedirs", path.absolute(sourcefile_dir, os.projectdir()), { public = true })
-    --     local script_dir = path.join(os.projectdir(), "src/tools/json_gen_cpp")
-    --     local script_main = path.join(script_dir, "gen_json_binding.py")
-    --     os.execv("python", { script_main, "--gen-info-file", "--root-dir", target:scriptdir(), "--output-dir", sourcefile_dir })
-    -- end)
-    -- on_buildcmd_file(function (target, batchcmds, sourcefile_json, opt)
-    --     import("core.base.json")
-    --     local root_dir = target:scriptdir()
-    --     local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "json")
-    --     local script_main = path.join(os.scriptdir(), "json_gen_cpp/gen_json_binding.py")
-    --     local jsonfile_h = path.join(sourcefile_dir, "v8_" .. path.basename(sourcefile_json) .. ".h")
-    --     local jsonfile_cpp = path.join(sourcefile_dir, "v8_" .. path.basename(sourcefile_json) .. ".cpp")
-
-    --     local objectfile = target:objectfile(jsonfile_cpp)
-    --     table.insert(target:objectfiles(), objectfile)
-
-    --     batchcmds:show_progress(opt.progress, "${color.build.object}compiling.v8.json %s", sourcefile_json)
-    --     batchcmds:mkdir(sourcefile_dir)
-    --     batchcmds:vrunv("python", { script_main, sourcefile_json, "--root-dir", root_dir, "--output-dir", sourcefile_dir })
-    --     batchcmds:compile(jsonfile_cpp, objectfile)
-
-    --     batchcmds:add_depfiles(sourcefile_json)
-    --     local dependfile = target:dependfile(objectfile)
-    --     batchcmds:set_depmtime(os.mtime(dependfile))
-    --     batchcmds:set_depcache(target:dependfile(dependfile))
-
-    --     local interface_info = json.loadfile(path.join(sourcefile_dir, "interface_name_map.json"))
-    --     for _, struct_name in ipairs(interface_info[iface_name]["structs"]) do
-    --         local struct_file_name = interface_info[struct_name]["file_name"]
-    --         local structfile_h = path.join(sourcefile_dir, struct_file_name .. ".h")
-    --         local structfile_cpp = path.join(sourcefile_dir, struct_file_name .. ".cpp")
-    --         local structobjectfile = target:objectfile(structfile_cpp)
-    --         table.insert(target:objectfiles(), structobjectfile)
-
-    --         local dependfile = target:dependfile(structobjectfile)
-    --         batchcmds:set_depmtime(os.mtime(dependfile))
-    --         batchcmds:set_depcache(target:dependfile(dependfile))
-    --     end
-    -- end)
-rule_end()
-
-rule("idl.cxx")
-    set_extensions(".idl", ".webidl")
-
-    on_config(function (target)
-        import("core.base.json")
-
-        local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "idl")
-        local script_dir = path.join(os.projectdir(), "src/tools/idl_gen_cpp")
-        local script_main = path.join(script_dir, "gen_cpp_binding.py")
-        local script_deps = {
-            script_main,
-            path.join(script_dir, "code_template.py"),
-            path.join(script_dir, "type_map.py"),
-            path.join(script_dir, "utils.py")
-        }
-
-        local gen_mtime = 0
-        for _, dep in ipairs(script_deps) do
-            local mtime = os.mtime(dep)
-            if mtime and mtime > gen_mtime then
-                gen_mtime = mtime
-            end
-        end
-
-        local root_dir = target:scriptdir()
-        local cxx_namespace = target:extraconf("rules", "idl.cxx", "cxx_namespace")
-        -- 收集 .idl 与 .webidl 两种 Web IDL 源文件。
-        local idl_files = {}
-        for _, pattern in ipairs({ "**.idl", "**.webidl" }) do
-            for _, file in ipairs(os.files(path.join(root_dir, pattern))) do
-                table.insert(idl_files, file)
-            end
-        end
-
-        os.mkdir(sourcefile_dir)
-
-        os.execv("python", { script_main, "--gen-info-file", "--root-dir", root_dir, "--output-dir", sourcefile_dir })
-
-        -- interface_name_map.json 由 --gen-info-file 生成，包含跨文件的接口信息
-        -- （暴露关系等）。任一 .idl 变更都会使其重建（mtime 变新），因此某个
-        -- idl 的修改会导致其他 idl 生成的源文件也需要重新生成，避免编译缓存
-        -- 下相关接口不重新生成的 bug。
-        local info_file = path.join(sourcefile_dir, "interface_name_map.json")
-        local info_mtime = os.mtime(info_file) or 0
-        for _, json_file in ipairs(idl_files) do
-            local source_h = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".h")
-            local source_cpp = path.join(sourcefile_dir, "v8_" .. path.basename(json_file) .. ".cpp")
-            local need_gen = false
-            if not os.isfile(source_cpp) or not os.isfile(source_h) then
-                need_gen = true
-            else
-                local json_mtime = os.mtime(json_file) or 0
-                local source_mtime = os.mtime(source_cpp) or 0
-                if json_mtime > source_mtime or gen_mtime > source_mtime
-                   or info_mtime > source_mtime then
-                    need_gen = true
-                end
-            end
-            if need_gen then
-                cprint("${color.build.object}generating.v8 %s", json_file)
+        local info_depend_file = path.join(output_dir, "json_build.d")
+        local target_name = target:name()
+        local job_name = "group-prepare-" .. target_name .. "/gen-info-file"
+        jobgraph:add(job_name, function (index, total, opt) 
+            depend.on_changed(function ()
                 os.execv("python", {
-                    script_main,
-                    "--input", json_file,
+                    script_main, "--gen-info-file",
                     "--root-dir", root_dir,
-                    "--output-dir", sourcefile_dir,
-                    "--namespace", cxx_namespace
+                    "--output-dir", output_dir
                 })
-            end
+            end, {
+                dependfile = info_depend_file,
+                files = script_deps
+            })
+        end, { groups = "group-prepare-" .. target_name })
+
+        for _, sourcefile in ipairs(target:sourcebatches()["json.cxx"].sourcefiles) do
+            local job_name = "group-gen-" .. target_name .. "/" .. path.basename(sourcefile)
+            jobgraph:add(job_name, function (index, total, opt)
+                local file = path.join(os.projectdir(), sourcefile)
+                local json_depend_file = path.join(output_dir, "json_" .. path.basename(sourcefile) .. ".d")
+                depend.on_changed(function ()
+                    progress.show(opt.progress, "${color.build.object}gen json to cxx %s", sourcefile)
+                    os.execv("python", {
+                        script_main,
+                        "--input", file,
+                        "--root-dir", root_dir,
+                        "--output-dir", output_dir
+                    })
+                end, {
+                    dependfile = json_depend_file,
+                    files = { file, info_depend_file }
+                })
+            end, { groups = "group-gen-" .. target_name })
         end
 
-        -- 添加头文件目录
-        target:add("includedirs", sourcefile_dir, { public = true })
-        -- 根据 interface_name_map.json 文件
-        local interface_info = json.loadfile(path.join(sourcefile_dir, "interface_name_map.json"))
-        for key, value in pairs(interface_info) do
-            if value.type == "v8_interface" then
-                local source_h = path.join(sourcefile_dir, "v8_" .. value.file_name .. ".h")
-                if os.isfile(source_h) then
-                    target:add("headerfiles", source_h)
-                end
-                local source_cpp = path.join(sourcefile_dir, "v8_" .. value.file_name .. ".cpp")
-                if os.isfile(source_cpp) then
-                    target:add("files", source_cpp)
-                end
-            elseif value.type == "v8_struct" then
-                local source_h = path.join(sourcefile_dir, value.file_name .. ".h")
-                if os.isfile(source_h) then
-                    target:add("headerfiles", source_h)
-                end
-                local source_cpp = path.join(sourcefile_dir, value.file_name .. ".cpp")
-                if os.isfile(source_cpp) then
-                    target:add("files", source_cpp)
+        local job_name = "group-add-" .. target_name .. "/source"
+        jobgraph:add(job_name, function (index, total, opt) 
+            import("core.base.json")
+            local interface_info = json.loadfile(path.join(output_dir, "interface_name_map.json"))
+            for key, value in pairs(interface_info) do
+                if value.type == "v8_interface" then
+                    local source_h = path.join(output_dir, "v8_" .. value.file_name .. ".h")
+                    if os.isfile(source_h) then
+                        target:add("headerfiles", source_h)
+                    end
+                    local source_cpp = path.join(output_dir, "v8_" .. value.file_name .. ".cpp")
+                    if os.isfile(source_cpp) then
+                        target:add("files", source_cpp)
+                    end
+                elseif value.type == "v8_struct" then
+                    local source_h = path.join(output_dir, value.file_name .. ".h")
+                    if os.isfile(source_h) then
+                        target:add("headerfiles", source_h)
+                    end
+                    local source_cpp = path.join(output_dir, value.file_name .. ".cpp")
+                    if os.isfile(source_cpp) then
+                        target:add("files", source_cpp)
+                    end
                 end
             end
-        end
-    end)
+        end, { groups = "group-add-" .. target_name })
+
+        jobgraph:add_orders(
+            "group-prepare-" .. target_name,
+            "group-gen-" .. target_name,
+            "group-add-" .. target_name
+        )
+    end, { jobgraph = true })
 
     on_clean(function (target)
-        local sourcefile_dir = path.join(target:autogendir(), "rules", "v8", "idl")
+        local sourcefile_dir = path.join(target:autogendir(), "rules/v8/json")
         if os.isdir(sourcefile_dir) then
             os.rmdir(sourcefile_dir)
         end
     end)
-rule_end()
+end)
+
+rule("webidl.cxx", function () 
+    set_extensions(".webidl")
+
+    on_prepare_files(function (target, jobgraph, sourcebatch, opt)
+        if target:sourcebatches()["webidl.cxx"] == nil then
+            return
+        end
+
+        local output_dir = path.join(target:autogendir(), "rules/v8/webidl")
+        if not os.isdir(output_dir) then 
+            os.mkdir(output_dir)
+        end
+        target:add("includedirs", output_dir, { public = true })
+
+        local root_dir = target:scriptdir()
+        local script_dir = path.join(os.scriptdir(), "idl_gen_cpp")
+        local script_main = path.join(script_dir, "gen_cpp_binding.py")
+        local script_deps = {
+            script_main,
+            path.join(script_dir, "code_template.py"),
+            path.join(script_dir, "type_map.py"),
+            path.join(script_dir, "utils.py")
+        }
+
+        import("core.project.depend")
+        import("utils.progress")
+
+        local info_depend_file = path.join(output_dir, "webidl_build.d")
+        local target_name = target:name()
+        local job_name = "group-prepare-" .. target_name .. "/gen-info-file"
+        jobgraph:add(job_name, function (index, total, opt) 
+            depend.on_changed(function ()
+                os.execv("python", {
+                    script_main, "--gen-info-file",
+                    "--root-dir", root_dir,
+                    "--output-dir", output_dir
+                })
+            end, {
+                dependfile = info_depend_file,
+                files = script_deps
+            })
+        end, { groups = "group-prepare-" .. target_name })
+
+        local cxx_namespace = target:extraconf("rules", "webidl.cxx", "cxx_namespace")
+        for _, sourcefile in ipairs(target:sourcebatches()["webidl.cxx"].sourcefiles) do
+            local job_name = "group-gen-" .. target_name .. "/" .. path.basename(sourcefile)
+            jobgraph:add(job_name, function (index, total, opt) 
+                local file = path.join(os.projectdir(), sourcefile)
+                local idl_depend_file = path.join(output_dir, "webidl_" .. path.basename(sourcefile) .. ".d")
+                depend.on_changed(function ()
+                    progress.show(opt.progress, "${color.build.object}gen webidl to cxx %s", sourcefile)
+                    os.execv("python", {
+                        script_main,
+                        "--input", file,
+                        "--root-dir", root_dir,
+                        "--output-dir", output_dir,
+                        "--namespace", cxx_namespace
+                    })
+                end, {
+                    dependfile = idl_depend_file,
+                    files = { file, info_depend_file },
+                    values = { cxx_namespace }
+                })
+            end, { groups = "group-gen-" .. target_name })
+        end
+
+        local job_name = "group-add-" .. target_name .. "/source"
+        jobgraph:add(job_name, function (index, total, opt)
+            import("core.base.json")
+            local interface_info = json.loadfile(path.join(output_dir, "interface_name_map.json"))
+            for key, value in pairs(interface_info) do
+                if value.type == "v8_interface" then
+                    local source_h = path.join(output_dir, "v8_" .. value.file_name .. ".h")
+                    if os.isfile(source_h) then
+                        target:add("headerfiles", source_h)
+                    end
+                    local source_cpp = path.join(output_dir, "v8_" .. value.file_name .. ".cpp")
+                    if os.isfile(source_cpp) then
+                        target:add("files", source_cpp)
+                    end
+                elseif value.type == "v8_struct" then
+                    local source_h = path.join(output_dir, value.file_name .. ".h")
+                    if os.isfile(source_h) then
+                        target:add("headerfiles", source_h)
+                    end
+                    local source_cpp = path.join(output_dir, value.file_name .. ".cpp")
+                    if os.isfile(source_cpp) then
+                        target:add("files", source_cpp)
+                    end
+                end
+            end
+        end, { groups = "group-add-" .. target_name })
+
+        jobgraph:add_orders(
+            "group-prepare-" .. target_name,
+            "group-gen-" .. target_name,
+            "group-add-" .. target_name
+        )
+    end, { jobgraph = true })
+
+    on_clean(function (target)
+        local output_dir = path.join(target:autogendir(), "rules/v8/webidl")
+        if os.isdir(output_dir) then
+            os.rmdir(output_dir)
+        end
+    end)
+end)

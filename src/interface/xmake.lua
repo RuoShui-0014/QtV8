@@ -2,12 +2,18 @@ add_requires(
     "simdutf"
 )
 
-includes(path.join(os.projectdir(), "src/tools/xmake.lua"))
-
-target("interface")
+target("interface", function ()
     set_kind("static")
+    
+    includes(path.join(os.projectdir(), "src/tools/xmake.lua"))
     -- add_rules("json.cxx")
-    add_rules("idl.cxx", { cxx_namespace = "qtv8" })
+    add_rules(
+        "webidl.cxx",
+        {
+            private = true,
+            cxx_namespace = "qtv8"
+        }
+    )
 
     add_includedirs(
         path.join(os.scriptdir(), "."),
@@ -17,10 +23,8 @@ target("interface")
 
     add_headerfiles("**.h")
     add_files(
-        "**.cpp"
-    )
-    add_files(
-        -- "**.json"
+        "**.cpp",
+        -- "**.json",
         "**.webidl"
     )
 
@@ -33,4 +37,4 @@ target("interface")
         "simdutf",
         { public = true }
     )
-target_end()
+end)

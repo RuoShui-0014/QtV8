@@ -157,7 +157,7 @@ def WriteOutput(out_dir: Path, name: str, code: str, dry_run: bool) -> None:
   else:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / name).write_text(code, encoding='utf-8')
-    print('Wrote %s' % (out_dir / name))
+    # print('Wrote %s' % (out_dir / name))
 
 
 # Web IDL 源文件后缀：.idl（Chromium/WebKit 惯例）与 .webidl（Gecko 惯例）。

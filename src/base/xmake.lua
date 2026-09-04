@@ -4,7 +4,7 @@ add_requires(
 )
 add_requires("spdlog", { configs = { header_only = true, noexcept = true } })
 
-target("base")
+target("base", function () 
     set_kind("static")
 
     add_includedirs(
@@ -41,4 +41,4 @@ target("base")
         "spdlog",
         { public = true }
     )
-target_end()
+end)

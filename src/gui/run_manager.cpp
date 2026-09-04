@@ -10,6 +10,7 @@
 #include "base/ref_counter.h"
 #include "embedder/inspector_agent.h"
 #include "embedder/v8_binding.h"
+#include "embedder/v8_get_set_value.h"
 #include "gui/QtV8GUI.h"
 #include "gui/qt_console_delegate.h"
 #include "interface/dao.h"
@@ -149,12 +150,15 @@ void RunManager::RunCode(const QString& code) {
         if (v8::Script::Compile(context, source, &script_origin)
                 .ToLocal(&script)) {
           if (script->Run(context).ToLocal(&result)) {
-            SPDLOG_INFO("script executor ok.");
+            SPDLOG_INFO("exec code ok.");
+            return;
           }
         }
         if (try_catch.HasCaught() && try_catch.CanContinue()) {
           result = try_catch.Exception();
           try_catch.Reset();
+          SPDLOG_WARN("exec code exception-> {}",
+                      *v8::String::Utf8Value{isolate, result});
         }
       },
       uv::TaskRunner::kNormal);

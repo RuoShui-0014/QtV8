@@ -4,7 +4,7 @@ add_requires(
     "libuv"
 )
 
-target("run_loop") 
+target("run_loop", function ()  
     set_kind("static")
 
     add_includedirs(
@@ -29,4 +29,4 @@ target("run_loop")
         "libuv",
         { public = true }
     )
-target_end()
+end)

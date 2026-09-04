@@ -1,4 +1,4 @@
-target("embedder")
+target("embedder", function ()
     set_kind("static")
 
     add_includedirs(
@@ -46,4 +46,4 @@ target("embedder")
         "network",
         "run_loop"
     )
-target_end()
+end)

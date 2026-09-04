@@ -7,7 +7,7 @@ if not has_config("node_dir") or get_config("node_dir") == "" then
     add_requires("libuv")
 end
 
-target("network")
+target("network", function () 
     set_kind("static")
 
     add_includedirs(
@@ -46,4 +46,4 @@ target("network")
             "user32"
         )
     end
-target_end()
+end)
