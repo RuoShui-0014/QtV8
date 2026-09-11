@@ -9,7 +9,7 @@
     "Exposed": [ "Dao" ],
   },
 
-  "structs": [
+  "dictionaries": [
     {
       "name": "HttpResponse",
       "fields": [

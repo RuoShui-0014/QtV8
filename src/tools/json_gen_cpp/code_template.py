@@ -431,7 +431,7 @@ std::span<const intptr_t> GetRefTableOfV8{class_name}() {{
 }}
 """
 
-STRUCT_DATA_HEADER = """\
+DICTIONARY_DATA_HEADER = """\
 #pragma once
 
 #include "base/config.h"
@@ -466,7 +466,7 @@ class BASE_EXPORT {class_name} final : public embd::DictionaryBase {{
 
 """
 
-STRUCT_DATA_CPP = """\
+DICTIONARY_DATA_CPP = """\
 #include "{low_class_name}.h"
 
 #include "embedder/v8_traits.h"
@@ -551,4 +551,133 @@ void {class_name}::Trace(cppgc::Visitor* visitor) const {{
 
 }}  // namespace {namespace}
 
+"""
+
+
+# ──────────────────────────────────────────────────────────────────────
+# IDL union classes (v8_union_{members}.h / v8_union_{members}.cpp)
+#
+# 与 idl_gen_cpp/code_template.py 的 UNION_HEADER / UNION_CPP 逐字一致:
+# 同一条 union 类型(json 的 "(A or B)" 与 idl 的 (A or B))在两条工具链里生成
+# 完全相同的代码(见 gen_cpp_binding_union_test.py 的跨工具链一致性测试)。
+# 修改任意一侧都必须同步另一侧。
+# ──────────────────────────────────────────────────────────────────────
+
+UNION_HEADER = """\
+#pragma once
+
+#include "base/check.h"
+#include "base/config.h"
+#include "embedder/union_base.h"
+{deps_headers}
+
+namespace embd {{
+class ScriptState;
+}}  // namespace embd
+
+namespace {namespace} {{
+
+{declaration_class}
+
+// IDL union type {idl_name}.
+// Holds exactly one value whose type is one of the member types below.
+class BASE_EXPORT {class_name} final : public embd::UnionBase {{
+ public:
+  // The type of the content value of this IDL union.
+  enum class ContentType {{ {content_types} }};
+
+  // Name of the union type in IDL, used in TypeError messages.
+  static constexpr const char* UnionNameInIDL() {{
+    return "{idl_name}";
+  }}
+
+  // Converts v8_value following the Web IDL union conversion algorithm
+  // (https://webidl.spec.whatwg.org/#es-union): returns nullptr and throws a
+  // TypeError when no member type matches v8_value.
+  static {class_name}* Create(
+      v8::Isolate* isolate, v8::Local<v8::Value> v8_value,
+      embd::ExceptionState& exception_state);
+  // Same conversion without an ExceptionState; the caller must have verified
+  // v8_value with Check() beforehand.
+  static {class_name}* Create(
+      v8::Isolate* isolate, v8::Local<v8::Value> v8_value);
+  // True when one of the member types accepts v8_value (embd::ArgItem uses
+  // this to check arguments of this union type).
+  static bool Check(v8::Isolate* isolate, v8::Local<v8::Value> v8_value);
+
+{constructors}
+
+  // Returns the type of the content value.
+  ContentType GetContentType() const {{ return content_type_; }}
+
+{accessors}
+
+  // Converts the content value back into a JS value.
+  v8::Local<v8::Value> ToV8(embd::ScriptState* script_state) const;
+
+  void Trace(cppgc::Visitor* visitor) const override;
+
+ private:
+  void Clear();
+
+  ContentType content_type_;
+
+{member_vars}
+}};
+
+{typedef_aliases}
+
+}}  // namespace {namespace}
+"""
+
+UNION_CPP = """\
+#include "{file_base}.h"
+
+#include "embedder/exception_state.h"
+#include "embedder/script_state.h"
+#include "embedder/script_wrappable.h"
+#include "embedder/v8_get_set_value.h"
+#include "embedder/v8_traits.h"
+{deps_headers}
+
+namespace {namespace} {{
+
+{class_name}* {class_name}::Create(
+    v8::Isolate* isolate, v8::Local<v8::Value> v8_value) {{
+{create_body}
+}}
+
+{class_name}* {class_name}::Create(
+    v8::Isolate* isolate, v8::Local<v8::Value> v8_value,
+    embd::ExceptionState& exception_state) {{
+  if (!Check(isolate, v8_value)) {{
+    ThrowTypeErrorNotOfType(exception_state, UnionNameInIDL());
+    return nullptr;
+  }}
+  return Create(isolate, v8_value);
+}}
+
+{check_def}
+
+{constructor_defs}
+
+{accessor_defs}
+
+v8::Local<v8::Value> {class_name}::ToV8(
+    embd::ScriptState* script_state) const {{
+  switch (content_type_) {{
+{to_v8_cases}
+  }}
+  return v8::Null(script_state->GetIsolate());
+}}
+
+void {class_name}::Trace(cppgc::Visitor* visitor) const {{
+{trace_body}
+}}
+
+void {class_name}::Clear() {{
+{clear_body}
+}}
+
+}}  // namespace {namespace}
 """

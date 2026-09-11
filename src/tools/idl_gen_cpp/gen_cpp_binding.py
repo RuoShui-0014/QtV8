@@ -37,12 +37,13 @@ def _NullableCppSupport(type_node: Any) -> bool:
   """类型带 '?' 且在 C++ 边界能表达 null: 参数检查放行 JS null/undefined。
 
   可空字符串(DOMString?/ByteString?/USVString?)以 embd::String 的 Null 态表示,
-  对象/接口/字典/回调类型(Foo?)以指针 nullptr 表示; 数值等基类型没有 null
-  表示, '?' 不改变其检查(JS null 仍按类型错误处理)。
+  对象/接口/字典/回调类型(Foo?)与联合类型((A or B)?)以指针 nullptr 表示;
+  数值等基类型没有 null 表示, '?' 不改变其检查(JS null 仍按类型错误处理)。
   """
   if type_node is None or not type_node.nullable:
     return False
-  return type_node.is_string_type or type_node.is_typeref
+  return (type_node.is_string_type or type_node.is_typeref
+          or type_node.is_union)
 
 
 def _NullableReturnString(type_node: Any) -> bool:
@@ -253,6 +254,317 @@ def _GenOperationCallback(iface: InterfaceNode, op: OperationNode,
       check_block=check_block,
       call_block=Indent(call_block))
 
+#
+# Named / indexed property interceptors (legacy special operations)
+#
+# Web IDL 特殊操作(getter/setter/deleter)等价于 json 工具链的 "handlers" 条目:
+# 属性键类型决定拦截器种类 —— 字符串类型(DOMString 等)是 named, 整型是
+# indexed。 每个特殊操作生成三部分:
+#
+#   * v8_{name}.h:    V8{Class} 的静态回调声明(见 _GenInterceptorDeclarations);
+#   * v8_{name}.cpp:  回调定义(NAMED/INDEXED_*_CALLBACK 模板, 调用实现类的
+#                      NamedGetter / IndexedSetter / ... 方法 —— 与 json 工具链
+#                      同约定, 返回 absl::StatusOr: 错误时回调返回
+#                      v8::Intercepted::kNo 让 V8 走常规属性查找, 成功时 kYes);
+#   * 安装:           InstallInterfaceTemplate 里对 instance_object_template
+#                      调用 SetHandler(见 _GenHandlerInstall)。
+#
+# query/enumerator/definer/descriptor 拦截器没有 Web IDL 语法(json "handlers"
+# 独有), 此处不生成。
+#
+# 可作 indexed 键的整型类型(覆盖 json 工具链 handler_name() 的整型集合)。
+_INDEXED_KEY_TYPE_NAMES = frozenset((
+    'byte', 'octet',
+    'short', 'unsigned short',
+    'long', 'unsigned long',
+    'long long', 'unsigned long long',
+    'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64',
+))
+
+# (role, kind) -> 实现类方法名, 与 json 工具链的 handlers 约定一致。
+_INTERCEPTOR_METHODS = {
+    ('getter', 'named'): 'NamedGetter',
+    ('getter', 'indexed'): 'IndexedGetter',
+    ('setter', 'named'): 'NamedSetter',
+    ('setter', 'indexed'): 'IndexedSetter',
+    ('deleter', 'named'): 'NamedDeleter',
+    ('deleter', 'indexed'): 'IndexedDeleter',
+}
+
+# V8 handler 配置的参数槽位顺序: getter, setter, query, deleter, enumerator,
+# definer, descriptor(与 json 工具链 named/indexed_callbacks 布局一致)。
+_HANDLER_SLOT_OF_ROLE = {'getter': 0, 'setter': 1, 'deleter': 3}
+
+
+def _SpecialOperationRole(op: OperationNode) -> Optional[str]:
+  """特殊操作的类别: 'getter' / 'setter' / 'deleter', 普通操作为 None。"""
+  if op.getter:
+    return 'getter'
+  if op.setter:
+    return 'setter'
+  if op.deleter:
+    return 'deleter'
+  return None
+
+
+def _InterceptorKeyKind(type_node: Any) -> Optional[str]:
+  """属性键类型 -> 'named'(字符串) / 'indexed'(整型), 其他类型为 None。"""
+  if type_node is None:
+    return None
+  if type_node.is_string_type:
+    return 'named'
+  if type_node.is_primitive and type_node.name in _INDEXED_KEY_TYPE_NAMES:
+    return 'indexed'
+  return None
+
+
+def _CollectInterceptors(
+    iface: InterfaceNode) -> List[Tuple[str, str, OperationNode]]:
+  """接口的全部特殊操作 -> (role, kind, op) 列表(声明顺序, 按 role+kind 去重)。
+
+  只有能映射成 V8 拦截器的特殊操作会被收集:
+    * getter/deleter 恰好一个参数(属性键), setter 恰好两个(键 + 值);
+    * 键类型必须是字符串(→ named)或整型(→ indexed)。
+  其余的特殊操作打印提示后跳过, 不影响接口其余部分的生成。
+  """
+  seen = set()
+  interceptors = []
+  for op in iface.operations:
+    role = _SpecialOperationRole(op)
+    if role is None:
+      continue
+    name = op.name or '<anonymous>'
+    location = 'special operation %s:%d' % (op.filename or '<unknown>',
+                                             op.lineno or 0)
+    expected_args = 2 if role == 'setter' else 1
+    if len(op.arguments) != expected_args:
+      _InterceptorSkipWarning(
+          location, name,
+          'a %s property interceptor takes exactly %d argument(s), got %d'
+          % (role, expected_args, len(op.arguments)))
+      continue
+    key_type = op.arguments[0].type
+    kind = _InterceptorKeyKind(key_type)
+    if kind is None:
+      type_name = key_type.name if key_type else '<unknown>'
+      _InterceptorSkipWarning(
+          location, name,
+          'property key type "%s" is neither a string nor an integer type, '
+          'so it cannot back a V8 named/indexed interceptor' % type_name)
+      continue
+    if (role, kind) in seen:
+      _InterceptorSkipWarning(
+          location, name,
+          'interface "%s" already has a %s %s property interceptor'
+          % (iface.name, kind, role))
+      continue
+    seen.add((role, kind))
+    interceptors.append((role, kind, op))
+  return interceptors
+
+
+# 已打印的跳过提示(同一接口的 header/回调/安装多次收集时不重复刷屏)。
+_interceptor_warnings = set()
+
+
+def _InterceptorSkipWarning(location: str, op_name: str, reason: str) -> None:
+  """打印一条特殊操作跳过提示; 相同(位置, 原因)只提示一次。"""
+  message = 'Skipping %s (%s): %s.' % (location, op_name, reason)
+  if message in _interceptor_warnings:
+    return
+  _interceptor_warnings.add(message)
+  print(message, file=sys.stderr)
+
+
+def _InterceptorCallbackName(kind: str, role: str) -> str:
+  """'named'/'getter' -> 'NamedPropertyGetterCallback'(kind 为 named/indexed)。"""
+  prefix = 'Named' if kind == 'named' else 'Indexed'
+  role_name = {'getter': 'Getter', 'setter': 'Setter',
+               'deleter': 'Deleter'}[role]
+  return '%sProperty%sCallback' % (prefix, role_name)
+
+
+def _InterceptorCallbackParams(kind: str, role: str) -> List[str]:
+  """V8 回调形参(与 code_template 的 NAMED/INDEXED_*_CALLBACK 定义一致)。"""
+  key = ('v8::Local<v8::Name> v8_property_name' if kind == 'named'
+         else 'uint32_t property')
+  if role == 'getter':
+    return [key, 'const v8::PropertyCallbackInfo<v8::Value>& info']
+  if role == 'setter':
+    return [key, 'v8::Local<v8::Value> v8_property_value',
+            'const v8::PropertyCallbackInfo<void>& info']
+  return [key, 'const v8::PropertyCallbackInfo<v8::Boolean>& info']
+
+
+def _GenInterceptorDeclarations(iface: InterfaceNode) -> str:
+  """V8 桥接头里 V8{Class} 的拦截器回调静态声明(handler_callbacks 槽)。"""
+  lines = []
+  for role, kind, _ in _CollectInterceptors(iface):
+    name = _InterceptorCallbackName(kind, role)
+    params = _InterceptorCallbackParams(kind, role)
+    lines.append('  static v8::Intercepted %s(\n%s);' %
+                 (name, ',\n'.join('      %s' % param for param in params)))
+  return '\n'.join(lines)
+
+
+def _InterceptorCallPrelude(op: OperationNode) -> Tuple[List[str], List[str], bool]:
+  """[CallWith=ScriptState] / [RaisesException] 前缀(与普通操作同约定)。"""
+  lines = []
+  call_names = []
+  if HasExtAttrToValue(op, 'CallWith', 'ScriptState'):
+    lines.append('v8::Local<v8::Context> current_context{'
+                 'isolate->GetCurrentContext()};')
+    lines.append('embd::ScriptState* script_state{embd::ScriptState::From('
+                 'isolate, current_context)};')
+    call_names.append('script_state')
+  exception_state = HasExtAttr(op, 'RaisesException')
+  if exception_state:
+    lines.append('embd::ExceptionState exception_state{info.GetIsolate()};')
+    call_names.append('exception_state')
+  return lines, call_names, exception_state
+
+
+def _InterceptorPropertyLine(kind: str) -> str:
+  """named 回调把 v8 属性名转成 embd::String(模板/形参不带的场合由调用块声明)。"""
+  if kind != 'named':
+    return ''
+  return ('embd::String property{'
+          'embd::V8GetArgValue<embd::String>(info, v8_property_name)};')
+
+
+def _MakeGetterCallBlock(op: OperationNode, kind: str) -> str:
+  """Get 类拦截器回调体: 未找到/空值返回 kNo, 成功以返回值拦截。"""
+  lines, call_names, has_exception = _InterceptorCallPrelude(op)
+  call_names.append('property')
+  lines.append('auto&& result{receiver->%s(%s)};' %
+               (_INTERCEPTOR_METHODS[('getter', kind)],
+                ', '.join(call_names)))
+  if has_exception:
+    lines.append('if (exception_state.HadException()) { '
+                 'return v8::Intercepted::kYes; }')
+  lines.append('if (!result.ok()) { return v8::Intercepted::kNo; }')
+  return_type = op.return_type
+  if return_type and return_type.is_string_type:
+    # 可空字符串(Null 态)按"无此属性"处理, 交给常规查找(kNo)。
+    lines.append('if (result.value().IsNull()) { '
+                 'return v8::Intercepted::kNo; }')
+  elif return_type and return_type.is_typeref:
+    # 对象/接口指针为空同样视为未拦截。
+    lines.append('if (!result.value()) { return v8::Intercepted::kNo; }')
+  lines.append('embd::V8SetReturnValue(info, result.value());')
+  lines.append('return v8::Intercepted::kYes;')
+  return '\n'.join(lines)
+
+
+def _MakeSetterCallBlock(op: OperationNode, kind: str) -> str:
+  """Set 类拦截器回调体: 校验并转换 v8_property_value 后写入实现类。"""
+  lines, call_names, has_exception = _InterceptorCallPrelude(op)
+  property_line = _InterceptorPropertyLine(kind)
+  if property_line:
+    lines.append(property_line)
+  call_names.append('property')
+  value_arg = op.arguments[1]
+  value_type = GetTypeCpp(value_arg.type)
+  # 可空值类型(DOMString? / Foo?)放行 JS null/undefined(见 _ArgCheckItem)。
+  lines.append('if (!embd::CheckArg<%s>(isolate, v8_property_value)) { '
+               'return v8::Intercepted::kYes; }' %
+               _ArgCheckItem(value_arg.type, value_type))
+  lines.append('auto&& value{embd::V8GetArgValue<%s>(info, v8_property_value)};'
+               % value_type)
+  call_names.append('value')
+  lines.append('auto&& result{receiver->%s(%s)};' %
+               (_INTERCEPTOR_METHODS[('setter', kind)],
+                ', '.join(call_names)))
+  if has_exception:
+    lines.append('if (exception_state.HadException()) { '
+                 'return v8::Intercepted::kYes; }')
+  lines.append('if (result.ok()) {')
+  lines.append('return v8::Intercepted::kYes;')
+  lines.append('}')
+  return '\n'.join(lines)
+
+
+def _MakeDeleterCallBlock(op: OperationNode, kind: str) -> str:
+  """Delete 类拦截器回调体: 成功删除返回布尔结果并拦截。"""
+  lines, call_names, has_exception = _InterceptorCallPrelude(op)
+  property_line = _InterceptorPropertyLine(kind)
+  if property_line:
+    lines.append(property_line)
+  call_names.append('property')
+  lines.append('auto&& result{receiver->%s(%s)};' %
+               (_INTERCEPTOR_METHODS[('deleter', kind)],
+                ', '.join(call_names)))
+  if has_exception:
+    lines.append('if (exception_state.HadException()) { '
+                 'return v8::Intercepted::kYes; }')
+  lines.append('if (result.ok()) {')
+  lines.append('embd::V8SetReturnValue(info, result.value());')
+  lines.append('return v8::Intercepted::kYes;')
+  lines.append('}')
+  return '\n'.join(lines)
+
+
+def _GenInterceptorCallback(iface: InterfaceNode, role: str, kind: str,
+                            op: OperationNode) -> str:
+  """一个特殊操作 -> 完整的 named/indexed 拦截器回调定义。"""
+  if role == 'getter':
+    call_block = _MakeGetterCallBlock(op, kind)
+  elif role == 'setter':
+    call_block = _MakeSetterCallBlock(op, kind)
+  else:
+    call_block = _MakeDeleterCallBlock(op, kind)
+  template = {
+      ('getter', 'named'): NAMED_GETTER_CALLBACK,
+      ('getter', 'indexed'): INDEXED_GETTER_CALLBACK,
+      ('setter', 'named'): NAMED_SETTER_CALLBACK,
+      ('setter', 'indexed'): INDEXED_SETTER_CALLBACK,
+      ('deleter', 'named'): NAMED_DELETER_CALLBACK,
+      ('deleter', 'indexed'): INDEXED_DELETER_CALLBACK,
+  }[(role, kind)]
+  # 拦截器模板在 '{call_block}' 前自带两个空格前缀, 与 CONSTRUCT/ATTR 模板
+  # 一致: 使用 IndentBlock(先空行, 每行统一缩进)而不是 Indent。
+  return template.format(class_name=iface.class_name,
+                         call_block=IndentBlock(call_block))
+
+
+def _GenHandlerSlots(iface: InterfaceNode, kind: str,
+                     namespace: str) -> List[str]:
+  """kind('named'/'indexed')的 V8 handler 配置槽位(无回调的槽位为 nullptr)。"""
+  prefix = 'Named' if kind == 'named' else 'Indexed'
+  slots = ['nullptr,'] * 7
+  for role, key_kind, _ in _CollectInterceptors(iface):
+    if key_kind != kind:
+      continue
+    index = _HANDLER_SLOT_OF_ROLE[role]
+    slots[index] = ('%s::V8%s::%sProperty%sCallback,' %
+                    (namespace, iface.class_name, prefix,
+                     {'getter': 'Getter', 'setter': 'Setter',
+                      'deleter': 'Deleter'}[role]))
+  return slots
+
+
+def _GenHandlerInstall(iface: InterfaceNode, namespace: str) -> Tuple[str, str]:
+  """InstallInterfaceTemplate 的 named/indexed SetHandler 安装块。
+
+  Web IDL 只能表达 getter/setter/deleter(键类型决定 named/indexed), 其余槽位
+  (query/enumerator/definer/descriptor)保持 nullptr。某一类没有任何回调时,
+  对应块为空串(不调用 SetHandler)。
+  """
+  named_slots = _GenHandlerSlots(iface, 'named', namespace)
+  indexed_slots = _GenHandlerSlots(iface, 'indexed', namespace)
+  named_code = ''
+  indexed_code = ''
+  if any(slot != 'nullptr,' for slot in named_slots):
+    named_code = NAMED_HANDLER_TEMPLATE.format(
+        callbacks='\n'.join(named_slots),
+        flags='v8::PropertyHandlerFlags::kNone')
+  if any(slot != 'nullptr,' for slot in indexed_slots):
+    indexed_code = INDEXED_HANDLER_TEMPLATE.format(
+        callbacks='\n'.join(indexed_slots),
+        flags='v8::PropertyHandlerFlags::kNone')
+  return named_code, indexed_code
+
+
 def gen_binding_callbacks(iface: InterfaceNode,
                           exposed: Optional[List[Tuple[str, str]]] = None
                           ) -> Tuple[str, List[str]]:
@@ -335,6 +647,12 @@ def gen_binding_callbacks(iface: InterfaceNode,
       parts.append(_MakeOverloadDispatcher(f'{class_name}{pascal}OperationCallback', overloads))
       ref_table.append(f'reinterpret_cast<intptr_t>({class_name}{pascal}OperationCallback)')
 
+  # 命名/索引属性拦截器回调(getter/setter/deleter 特殊操作)。
+  for role, kind, op in _CollectInterceptors(iface):
+    parts.append(_GenInterceptorCallback(iface, role, kind, op))
+    ref_table.append('reinterpret_cast<intptr_t>(V8%s::%s)' %
+                     (class_name, _InterceptorCallbackName(kind, role)))
+
   # 暴露到全局对象上的接口构造函数回调（仅全局对象生成）。
   for exposed_name, exposed_class in (exposed or []):
     parts.append(EXPOSED_CONSTRUCT.format(type_name=exposed_class))
@@ -343,7 +661,25 @@ def gen_binding_callbacks(iface: InterfaceNode,
 
   return '\n'.join(parts), ref_table
 
-def _GenInstallTemplate(iface: InterfaceNode,
+def _V8PropertyAttributeExpr(not_enumerable: bool,
+                             unforgeable: bool) -> str:
+  """属性/操作安装的 v8::PropertyAttribute 表达式。
+
+  [NotEnumerable]     -> v8::DontEnum(成员不出现在 for-in / Object.keys);
+  [LegacyUnforgeable] -> v8::DontDelete(成员成为每个实例不可删除的自有属性)。
+  两种扩展属性可叠加; 都没有时保持 v8::PropertyAttribute::None。
+  """
+  flags = []
+  if not_enumerable:
+    flags.append('v8::DontEnum')
+  if unforgeable:
+    flags.append('v8::DontDelete')
+  if not flags:
+    return 'v8::PropertyAttribute::None'
+  return 'static_cast<v8::PropertyAttribute>(%s)' % ' | '.join(flags)
+
+
+def _GenInstallTemplate(iface: InterfaceNode, namespace: str,
                         exposed: Optional[List[Tuple[str, str]]] = None) -> str:
   """InstallInterfaceTemplate body, mirroring _gen_install_template().
 
@@ -374,19 +710,35 @@ def _GenInstallTemplate(iface: InterfaceNode,
         f'constexpr embd::ConstantsConfig constants[]{{\n{'\n'.join(constants_lines)}\n}};\n'
         'embd::InstallConstants(isolate, interface_template, signature, constants);')
 
+  # 属性安装: [NotEnumerable] -> DontEnum; [LegacyUnforgeable] -> 安装到实例
+  # (kInstance) 且 DontDelete —— 不可删除、不可被原型链遮蔽的自有访问器属性。
   attr_lines = []
   for attr in iface.attributes:
     pascal = to_pascal_case(attr.name)
     setter = (f'{class_name}{pascal}AttributeSetterCallback' if not attr.readonly else 'nullptr')
+    unforgeable = HasExtAttr(attr, 'LegacyUnforgeable')
+    if unforgeable and attr.static:
+      print('Skipping [LegacyUnforgeable] on attribute %s:%d "%s": static '
+            'attributes cannot be unforgeable.' %
+            (attr.filename or '<unknown>', attr.lineno or 0, attr.name),
+            file=sys.stderr)
+      unforgeable = False
+    v8_properties = _V8PropertyAttributeExpr(
+        HasExtAttr(attr, 'NotEnumerable'), unforgeable)
+    dep = ('embd::Dependence::kInstance' if unforgeable
+           else 'embd::Dependence::kPrototype')
     attr_lines.append(Indent(
         f'{{"{attr.name}", {class_name}{pascal}AttributeGetterCallback, {setter},\n'
-        f'v8::PropertyAttribute::None, embd::Dependence::kPrototype}},'))
+        f'{v8_properties}, {dep}}},'))
   install_attrs = ''
   if attr_lines:
     install_attrs = (
         f'constexpr embd::AttributeConfig attrs[]{{\n{'\n'.join(attr_lines)}\n}};\n'
         f'embd::InstallAttributes(isolate, interface_template, signature, attrs);')
 
+  # 操作安装: 普通/静态操作的默认位置是 kPrototype/kConstruct;
+  # [NotEnumerable] -> DontEnum; [LegacyUnforgeable](仅限非重载的普通操作,
+  # 见 Web IDL 的 [Unforgeable]) -> kInstance + DontDelete。
   op_lines = []
   for name, ops in _GroupOperations(iface).items():
     first = ops[0]
@@ -397,11 +749,28 @@ def _GenInstallTemplate(iface: InterfaceNode,
     if len(ops) == 1:
       pascal = ('Static' if first.static else '') + pascal
     length = len(SplitArguments(first.arguments)[0])
-    place = ('embd::Dependence::kConstruct' if first.static
-             else 'embd::Dependence::kPrototype')
+    unforgeable = HasExtAttr(first, 'LegacyUnforgeable')
+    if unforgeable:
+      if first.static:
+        print('Skipping [LegacyUnforgeable] on operation %s:%d "%s": static '
+              'operations cannot be unforgeable.' %
+              (first.filename or '<unknown>', first.lineno or 0, name),
+              file=sys.stderr)
+        unforgeable = False
+      elif len(ops) > 1:
+        print('Skipping [LegacyUnforgeable] on overloaded operation %s:%d '
+              '"%s": overloaded operations cannot be unforgeable.' %
+              (first.filename or '<unknown>', first.lineno or 0, name),
+              file=sys.stderr)
+        unforgeable = False
+    v8_properties = _V8PropertyAttributeExpr(
+        HasExtAttr(first, 'NotEnumerable'), unforgeable)
+    place = 'embd::Dependence::kInstance' if unforgeable else (
+        'embd::Dependence::kConstruct' if first.static
+        else 'embd::Dependence::kPrototype')
     op_lines.append(Indent(
         f'{{"{name}", {length}, {class_name}{pascal}OperationCallback,\n'
-        f'v8::PropertyAttribute::None, {place}}},'))
+        f'{v8_properties}, {place}}},'))
   install_ops = ''
   if op_lines:
     install_ops = (
@@ -425,12 +794,15 @@ def _GenInstallTemplate(iface: InterfaceNode,
         f"{'\n'.join(ec_lines)}\n}};\n"
         'embd::InstallExposedConstructs(isolate, interface_template, exposedConstructs);')
 
+  # 命名/索引属性拦截器(SetHandler), 见 _GenHandlerInstall。
+  named_handler_code, indexed_handler_code = _GenHandlerInstall(iface, namespace)
+
   return INSTALL_TEMPLATE.format(
       class_name=class_name,
       parent_template=parent_template,
       ctor_setup=ctor_setup,
-      named_handler='',
-      indexed_handler='',
+      named_handler=named_handler_code,
+      indexed_handler=indexed_handler_code,
       signature=signature,
       install_constants=install_constants,
       install_attrs=install_attrs,
@@ -483,7 +855,7 @@ def generate_v8_interface_header(iface: InterfaceNode, namespace: str) -> str:
       class_name=iface.class_name,
       tag=tag,
       max_subclass_tag=max_subclass_tag,
-      handler_callbacks=''))
+      handler_callbacks=_GenInterceptorDeclarations(iface)))
 
 def generate_v8_interface_source(iface: InterfaceNode, namespace: str,
                                 interface_names: Optional[Set[str]] = None,
@@ -513,7 +885,7 @@ def generate_v8_interface_source(iface: InterfaceNode, namespace: str,
     dep_includes.append(f'#include "v8_{exposed_lower}.h"')
 
   callbacks, ref_table = gen_binding_callbacks(iface, exposed)
-  install_template = _GenInstallTemplate(iface, exposed)
+  install_template = _GenInstallTemplate(iface, namespace, exposed)
   install_context = _GenInstallContext(iface)
   ref_table_code = _GenRefTable(class_name, ref_table)
   parent_wrapper = (f'V8{iface.inherit.name}::GetWrapperTypeInfo()' if iface.inherit else 'nullptr')
@@ -533,16 +905,19 @@ def generate_v8_interface_source(iface: InterfaceNode, namespace: str,
 #
 # Dictionary class ({name_lower}.h / {name_lower}.cpp)
 #
-# Mirror of json_gen_cpp.generate_struct_header() / generate_struct_source():
+# Mirror of json_gen_cpp.generate_dictionary_header() / generate_dictionary_source():
 # an IDL dictionary maps to an embd::DictionaryBase subclass.
 #
 # The type helpers below stay local to this module: the shared type_map
 # works on json-style type strings, so dictionary fields are converted to
 # those strings first and resolved through get_type_cpp() /
-# is_base_idl_type(), exactly like the json tool chain does for structs.
+# is_base_idl_type(), exactly like the json tool chain does for dictionaries.
 #
 def _TypeString(type_node: TypeNode) -> str:
-  """TypeNode -> json-style type string ('long', 'Foo', 'array<T>', ...)."""
+  """TypeNode -> json-style type string ('long', 'Foo', 'array<T>', ...).
+
+  联合类型用生成的联合类型类名(typedef 命名的与匿名 union 都是它)。
+  """
   if type_node is None:
     return 'undefined'
   if type_node.is_sequence or type_node.is_frozen_array:
@@ -552,7 +927,7 @@ def _TypeString(type_node: TypeNode) -> str:
   if type_node.is_record:
     return f'record<{_TypeString(type_node.inner.key_type)}, {_TypeString(type_node.inner.value_type)}>'
   if type_node.is_union:
-    return 'any'
+    return UnionClassName(type_node)
   return type_node.name  # primitives / string types / typerefs / any / ...
 
 def _IsBaseFieldType(type_node: TypeNode) -> bool:
@@ -560,7 +935,8 @@ def _IsBaseFieldType(type_node: TypeNode) -> bool:
 
   Mirrors json_gen_cpp's is_base_idl_type(get_absolute_idl_type(...)), so a
   'string' typeref (-> embd::String) and the element type of compound
-  fields (sequence<long> -> long) also count as base types.
+  fields (sequence<long> -> long) also count as base types.  Union types are
+  generated classes (GC pointers), so they are not base types.
   """
   return is_base_idl_type(_AbsoluteTypeString(type_node))
 
@@ -568,7 +944,8 @@ def _AbsoluteTypeString(type_node: TypeNode) -> str:
   """TypeNode -> innermost type string (json's get_absolute_idl_type()).
 
   Unwraps array/promise/record wrappers: sequence<long> -> 'long',
-  FrozenArray<Dao> -> 'Dao', Promise<DOMString> -> 'DOMString'.
+  FrozenArray<Dao> -> 'Dao', Promise<DOMString> -> 'DOMString';
+  联合类型 -> 生成的联合类型类名。
   """
   if type_node is None:
     return 'undefined'
@@ -579,22 +956,51 @@ def _AbsoluteTypeString(type_node: TypeNode) -> str:
   if type_node.is_record:
     return _AbsoluteTypeString(type_node.inner.value_type)
   if type_node.is_union:
-    return 'any'
+    return UnionClassName(type_node)
   return type_node.name  # primitives / string types / typerefs / any / ...
 
+def _FieldStorageClass(type_node: TypeNode) -> str:
+  """字典字段的存储类名(最内层对象类型对应的生成类名)。
+
+  dictionary ParamsOptional -> V8ParamsOptional; 联合类型 -> V8Union...;
+  接口/回调 -> 它们的类名。类型名经 interface_name_map.json 解析, 因此生成的
+  字段类型与前置声明都用真实类名(别名不能前置声明)。
+  """
+  inner_name = _AbsoluteTypeString(type_node)
+  return _NameMapEntry(inner_name).get('class_name') or inner_name
+
+
 def _FieldCppType(type_node: TypeNode) -> str:
-  """C++ type of a dictionary field, via the json-style type string."""
+  """C++ type of a dictionary field, via the json-style type string.
+
+  对象类型(接口/字典/联合类型)用生成类名: 单值字段 -> cppgc::Member<V8X>,
+  数组字段 -> std::vector<V8X*>。
+  """
   if type_node and type_node.is_record:
-    # The json side has no record type; keep the vector-of-pairs mapping.
-    value = _FieldCppType(type_node.inner.value_type)
-    if not _IsBaseFieldType(type_node.inner.value_type):
-      value += '*'
+    # The json side has no record type; keep the vector-of-pairs mapping
+    # (对象值用生成类名并以指针存放, 与数组元素的处理一致)。
+    value_type = type_node.inner.value_type
+    if _IsBaseFieldType(value_type):
+      value = _FieldCppType(value_type)
+    elif value_type.is_sequence or value_type.is_frozen_array:
+      value = _FieldCppType(value_type)
+    else:
+      value = f'{_FieldStorageClass(value_type)}*'
     return f'std::vector<std::pair<embd::String, {value}>>'
+  if type_node and not _IsBaseFieldType(type_node):
+    storage_class = _FieldStorageClass(type_node)
+    if type_node.is_sequence or type_node.is_frozen_array:
+      return f'std::vector<{storage_class}*>'
+    return f'cppgc::Member<{storage_class}>'
   return get_type_cpp(_TypeString(type_node))
 
 def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str:
-  """DictionaryBase subclass header, mirroring generate_struct_header()."""
-  class_name = dict_node.name
+  """DictionaryBase subclass header, mirroring generate_dictionary_header().
+
+  类名带 V8 前缀(dictionary ResultOptional -> class V8ResultOptional, 文件
+  v8_result_optional.h), 与接口桥接/联合类型生成物一致。
+  """
+  class_name = 'V8' + dict_node.name
   deps_headers = []
   declaration_class = []
   properties = []
@@ -610,14 +1016,12 @@ def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str
     elif cpp_type in ('embd::ScriptValue', 'embd::ScriptObject'):
       deps_headers.append('#include "embedder/script_value.h"')
     if type_node and not _IsBaseFieldType(type_node):
-      # Object / compound fields: forward-declare the innermost type and
-      # wrap non-array fields in cppgc::Member (json struct behavior).
-      declaration_class.append(f'class {_AbsoluteTypeString(type_node)};')
-      if not type_node.is_sequence and not type_node.is_frozen_array:
-        cpp_type = f'cppgc::Member<{cpp_type}>'
+      # Object / compound fields: forward-declare the generated class and
+      # wrap non-array fields in cppgc::Member (json dictionary behavior).
+      declaration_class.append(f'class {_FieldStorageClass(type_node)};')
     properties.append(f'{cpp_type} {property_name}'
                       f'{f"{{{default_value}}}" if default_value else ""};')
-  return cleanup_spacing(STRUCT_DATA_HEADER.format(
+  return cleanup_spacing(DICTIONARY_DATA_HEADER.format(
       namespace=namespace,
       deps_headers='\n'.join(sorted(set(deps_headers))),
       class_name=class_name,
@@ -625,9 +1029,14 @@ def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str
       properties='\n'.join(properties)))
 
 def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str:
-  """DictionaryBase subclass source, mirroring generate_struct_source()."""
-  class_name = dict_node.name
-  low_class_name = to_lowercase(class_name)
+  """DictionaryBase subclass source, mirroring generate_dictionary_source().
+
+  类名带 V8 前缀, 文件名带 v8_ 前缀(与头文件一致, 见 generate_dictionary_header)。
+  """
+  name = dict_node.name
+  class_name = 'V8' + name
+  low_class_name = (_NameMapEntry(name).get('file_name')
+                    or ('v8_' + to_lowercase(name)))
   deps_headers = ['#include "embedder/check_argument.h"']
   init_properties = []
   fill_properties = []
@@ -663,7 +1072,7 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
     fill_values.append(
         f'embd::ToV8Traits<std::remove_pointer_t<decltype(std::declval<{class_name}>().{property_name}){template_type}>>'
         f'::ToV8(script_state, {property_name})')
-  return cleanup_spacing(STRUCT_DATA_CPP.format(
+  return cleanup_spacing(DICTIONARY_DATA_CPP.format(
       namespace=namespace,
       class_name=class_name,
       low_class_name=low_class_name,
@@ -672,6 +1081,759 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
       fill_properties=', '.join(fill_properties),
       fill_values=',\n'.join(fill_values),
       visitor_properties='\n'.join(visitor_properties)))
+
+
+#
+# Union classes (v8_union_{members}.h / v8_union_{members}.cpp)
+#
+# Web IDL union types get a generated union class, mirroring Chromium's
+# bind_gen/union.py:
+#
+#   * one class per distinct union type -- V8Union{Member}Or{Member}... -- which
+#     holds exactly one member value (ContentType + cppgc::Member/value members),
+#     converts JS values with the Web IDL union conversion algorithm
+#     (Create/Check, https://webidl.spec.whatwg.org/#es-union) and converts back
+#     with ToV8(ScriptState*);
+#   * one `using {Typedef} = V8Union...;` alias per typedef naming that union.
+#
+# 同一个 union 类型只由成员类型决定类名/文件名(type_map.UnionClassName /
+# UnionFileBase), 因此 typedef 命名的 union 与直接写在成员上的匿名 union
+# (void testUnion((Request or ResultOptional) option);) 共用同一个类与文件:
+#
+#   typedef (Request or USVString) HeadersInit;  ->  v8_union_request_usvstring
+#   void f((Request or ResultOptional) value);   ->  v8_union_request_resultoptional
+#
+# Layout matches the dictionary generation: {file_name}.h / {file_name}.cpp in
+# the output directory.
+
+# JS 数值成员(IsNumber 分支)对应的 Web IDL 基础类型。
+_UNION_NUMERIC_TYPE_NAMES = frozenset((
+    'byte', 'octet', 'short', 'unsigned short', 'long', 'unsigned long',
+    'long long', 'unsigned long long', 'float', 'double',
+))
+
+# 联合类型转换算法(https://webidl.spec.whatwg.org/#es-union)的分支顺序:
+# 成员按该步号派发, 声明顺序只决定 ContentType/访问器的顺序。字符串与 any
+# 是兜底分支(任何值都能转换), 因此排在最后。
+_UNION_MEMBER_STEPS = {
+    'undefined': 10,
+    'null': 20,
+    'interface': 30,
+    'observable_array': 40,
+    'sequence': 40,
+    'dictionary': 50,
+    'record': 50,
+    'object': 55,
+    'promise': 55,
+    'boolean': 60,
+    'numeric': 70,
+    'string': 80,
+    'any': 80,
+}
+
+
+class UnionMember:
+  """联合类型的一个成员: 存储/访问器/转换代码所需的全部信息。"""
+
+  def __init__(self, name: str, kind: str) -> None:
+    self.name = name                    # 'Request' / 'USVString' / 'Null'
+    self.kind = kind
+    self.idl_text = ''                  # 'Request' / 'sequence<DOMString>'
+    self.content_type = 'k' + name      # 'kRequest'
+    self.var = 'member_%s_' % to_lowercase(name)
+    self.cpp_type = ''                  # 成员值类型(指针成员的 pointee 类型)
+    self.storage_type = ''              # 成员变量声明类型
+    self.is_gc = False                  # 存储为 cppgc::Member<T>(需要 Trace)
+    self.move_effective = False         # 生成 const&/&& 构造与 Set 重载
+    self.is_null = False                # 联合类型包含的 null 状态
+    self.condition = None               # None = 兜底分支(总是匹配)
+    self.conversion = ''                # 生成 blink_value 的 C++ 代码
+    self.value_expr = 'blink_value'     # 传给构造函数的表达式
+    self.step = 0                       # 派发顺序(见 _UNION_MEMBER_STEPS)
+    self.header_includes = set()        # 联合头文件需要的 include
+    self.source_includes = set()        # 联合源文件需要的 include
+    self.forward_decls = set()          # 联合头文件里的前置声明
+    self.to_v8_type = ''                # ToV8Traits<...> 的类型参数
+    self.trace = False                  # Trace() 中 visitor->Trace(member)
+    self.clear = ''                     # Clear() 中的重置语句
+
+
+class UnionDef:
+  """一个 union 类型: 成员 + 类名/文件名 + 别名 typedef 列表。
+
+  类名/文件名/IDL 名字全部由成员类型决定(type_map 的 UnionClassName /
+  UnionFileBase / UnionIdlName), 因此同一个 union 写在 typedef 上还是直接写在
+  成员上, 生成结果完全相同。
+  """
+
+  def __init__(self, type_node: Any,
+               aliases: Optional[List[str]] = None) -> None:
+    member_types, self.includes_null = FlattenUnionMembers(type_node)
+    self.members = [_MakeUnionMember(node) for node in member_types]
+    if self.includes_null:
+      self.members.append(_MakeNullUnionMember())
+    self.class_name = UnionClassName(type_node)
+    self.file_base = UnionFileBase(type_node)
+    self.idl_name = UnionIdlName(type_node)
+    self.aliases = sorted(set(aliases or []))
+
+  def DispatchMembers(self) -> List[UnionMember]:
+    """成员按 Web IDL 转换算法顺序排列(接口成员按继承深度从深到浅)。"""
+    return sorted(self.members,
+                  key=lambda member: (member.step,
+                                      -_InterfaceDepth(member.name)))
+
+
+def _InterfaceDepth(interface_name: str) -> int:
+  """接口在继承树中的深度(用于"更派生者优先"的派发顺序)。"""
+  depth = 0
+  name = interface_name
+  seen = set()
+  while name and name not in seen:
+    seen.add(name)
+    parent = (g_name_map.get(name) or {}).get('parent')
+    if not parent:
+      return depth
+    depth += 1
+    name = parent
+  return depth
+
+
+def _NameMapEntry(name: str) -> dict:
+  """interface_name_map.json 中某个名字的映射项(缺失时为空 dict)。"""
+  entry = g_name_map.get(name)
+  return entry if isinstance(entry, dict) else {}
+
+
+def _NameMapType(name: str) -> Optional[str]:
+  return _NameMapEntry(name).get('type')
+
+
+def _ResolveTyperefClass(name: str) -> str:
+  """typeref 类型在生成代码里的 C++ 类名。
+
+  字典生成物的类名带 V8 前缀(dictionary ResultOptional -> class
+  V8ResultOptional), 因此生成代码里的 `ResultOptional` 解析成 `V8ResultOptional`;
+  接口本身就以名字作为类名, 联合类型用 typedef 别名/生成类名, 都原样返回。
+  """
+  entry = _NameMapEntry(name)
+  if entry.get('type') == 'v8_dictionary':
+    return entry.get('class_name') or name
+  return name
+
+
+# 类型映射层按它把 typeref 解析成生成类名(见 type_map.ResolveTyperefClass)。
+SetTyperefClassResolver(_ResolveTyperefClass)
+
+
+def _UnionDependencyIncludes(name: str) -> Tuple[set, set]:
+  """typeref 成员的 (头文件声明, 源文件 include)。
+
+  头文件一侧: 接口/字典是前置声明 `class {生成类名};`(字典 -> V8X); union
+  别名不能前置声明, 用生成的 union 头文件 include 代替(别名只在那个头文件里
+  定义)。
+  """
+  entry = _NameMapEntry(name)
+  file_name = entry.get('file_name') or to_lowercase(name)
+  class_name = entry.get('class_name') or name
+  name_type = entry.get('type')
+  if name_type == 'v8_dictionary':
+    return {'class %s;' % class_name}, {'#include "%s.h"' % file_name}
+  if name_type == 'v8_union':
+    return {'#include "%s.h"' % file_name}, set()
+  # 接口(或未知 typeref, 按接口处理): 头文件前置声明, 源文件取实现类与 V8
+  # 桥接头(与 generate_v8_interface_source 的依赖头规则一致)。
+  return {'class %s;' % class_name}, {'#include "%s.h"' % file_name,
+                                      '#include "v8_%s.h"' % file_name}
+
+
+def _UnionElementHeaderIncludes(element: Any) -> set:
+  """序列 / FrozenArray 元素类型在 union 头文件里需要的 include。"""
+  if element is None:
+    return set()
+  if element.is_string_type:
+    return {'#include "embedder/emb_string.h"'}
+  if (element.is_any or element.is_record or element.is_promise
+      or element.is_observable_array
+      or (element.is_primitive and element.name == 'object')):
+    return {'#include "embedder/script_value.h"'}
+  if element.is_undefined:
+    return {'#include "embedder/v8_traits.h"'}
+  if element.is_sequence or element.is_frozen_array:
+    return {'#include <vector>'} | _UnionElementHeaderIncludes(element.inner.type)
+  return set()
+
+
+def _UnionMemberKind(type_node: Any) -> str:
+  """成员类型 -> 成员种类(决定存储/检查/转换代码)。"""
+  if type_node.is_typeref:
+    name_type = _NameMapType(type_node.name)
+    if name_type == 'v8_dictionary':
+      return 'dictionary'
+    if name_type == 'v8_union':
+      return 'union'
+    return 'interface'
+  if type_node.is_string_type:
+    return 'string'
+  if type_node.is_sequence or type_node.is_frozen_array:
+    return 'sequence'
+  if type_node.is_observable_array:
+    return 'observable_array'
+  if type_node.is_record:
+    return 'record'
+  if type_node.is_promise:
+    return 'promise'
+  if type_node.is_undefined:
+    return 'undefined'
+  if type_node.is_any:
+    return 'any'
+  if type_node.is_primitive and type_node.name == 'boolean':
+    return 'boolean'
+  if type_node.is_primitive and type_node.name in _UNION_NUMERIC_TYPE_NAMES:
+    return 'numeric'
+  if type_node.is_primitive and type_node.name == 'object':
+    return 'object'
+  return 'any'
+
+
+def _MakeUnionMember(type_node: Any) -> UnionMember:
+  """一个 IDL 成员类型 -> UnionMember(存储/检查/转换代码)。"""
+  name = UnionMemberName(type_node)
+  kind = _UnionMemberKind(type_node)
+  member = UnionMember(name, kind)
+  member.idl_text = UnionMemberIdlText(type_node)
+  member.step = _UNION_MEMBER_STEPS.get(kind, 80)
+
+  if kind == 'interface':
+    class_name = _NameMapEntry(type_node.name).get('class_name') or type_node.name
+    member.name = name
+    member.cpp_type = class_name
+    member.storage_type = 'cppgc::Member<%s>' % class_name
+    member.is_gc = True
+    member.trace = True
+    member.clear = '%s.Clear();' % member.var
+    member.condition = 'V8%s::HasInstance(isolate, v8_value)' % class_name
+    member.conversion = ('auto&& blink_value{V8%s::ToWrappableUnsafe(\n'
+                         '        isolate, v8_value.As<v8::Object>())};'
+                         % class_name)
+    member.to_v8_type = class_name
+    header, source = _UnionDependencyIncludes(type_node.name)
+    member.forward_decls |= header
+    member.source_includes |= source
+  elif kind == 'dictionary':
+    # 字典类型: 用生成类名(V8ResultOptional)做存储/转换类型, 前置声明它。
+    dict_class = _NameMapEntry(type_node.name).get('class_name') or type_node.name
+    member.cpp_type = dict_class
+    member.storage_type = 'cppgc::Member<%s>' % dict_class
+    member.is_gc = True
+    member.trace = True
+    member.clear = '%s.Clear();' % member.var
+    member.condition = 'v8_value->IsObject()'
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<%s>(\n'
+                         '        isolate, v8_value)};' % dict_class)
+    member.to_v8_type = dict_class
+    header, source = _UnionDependencyIncludes(type_node.name)
+    member.forward_decls |= header
+    member.source_includes |= source
+  elif kind == 'union':
+    # 成员本身是另一个 union typedef: 用它的别名作为 C++ 类型。
+    member.cpp_type = type_node.name
+    member.storage_type = 'cppgc::Member<%s>' % type_node.name
+    member.is_gc = True
+    member.trace = True
+    member.clear = '%s.Clear();' % member.var
+    member.condition = '%s::Check(isolate, v8_value)' % type_node.name
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<%s>(\n'
+                         '        isolate, v8_value)};' % type_node.name)
+    member.to_v8_type = type_node.name
+    header, source = _UnionDependencyIncludes(type_node.name)
+    # 别名只在生成的 union 头文件里定义: 该 include 必须在 namespace 之外,
+    # 因此进 deps_headers 而不是 declaration_class(前置声明槽)。
+    member.header_includes |= {inc for inc in header
+                               if inc.startswith('#include')}
+    member.forward_decls |= {decl for decl in header
+                             if decl.startswith('class ')}
+    member.source_includes |= source
+  elif kind == 'sequence' or kind == 'observable_array':
+    cpp_type = (GetTypeCpp(type_node) if kind == 'sequence'
+                else 'embd::ScriptValue')
+    member.cpp_type = cpp_type
+    member.storage_type = cpp_type
+    member.move_effective = kind == 'sequence'
+    member.condition = 'v8_value->IsArray()'
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<%s>(\n'
+                         '        isolate, v8_value)};' % cpp_type)
+    member.to_v8_type = cpp_type
+    if kind == 'observable_array':
+      member.header_includes.add('#include "embedder/script_value.h"')
+    else:
+      member.header_includes.add('#include <vector>')
+    element = type_node.inner.type
+    if element is not None:
+      member.header_includes |= _UnionElementHeaderIncludes(element)
+    if element is not None and element.is_typeref:
+      header, source = _UnionDependencyIncludes(element.name)
+      member.forward_decls |= {decl for decl in header
+                               if decl.startswith('class ')}
+      member.header_includes |= {inc for inc in header
+                                 if inc.startswith('#include')}
+      member.source_includes |= source
+  elif kind == 'string':
+    member.cpp_type = 'embd::String'
+    member.storage_type = 'embd::String'
+    member.move_effective = True
+    member.condition = None  # 兜底分支: 任何值都可 ToString
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<embd::String>(\n'
+                         '        isolate, v8_value)};')
+    member.value_expr = 'std::move(blink_value)'
+    member.to_v8_type = 'embd::String'
+    member.header_includes.add('#include "embedder/emb_string.h"')
+    member.clear = '%s = embd::String();' % member.var
+  elif kind in ('numeric', 'boolean'):
+    cpp_type = BaseCppType(type_node.name) or 'int32_t'
+    member.cpp_type = cpp_type
+    member.storage_type = cpp_type
+    member.condition = ('v8_value->IsNumber()' if kind == 'numeric'
+                        else 'v8_value->IsBoolean()')
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<%s>(\n'
+                         '        isolate, v8_value)};' % cpp_type)
+    member.to_v8_type = cpp_type
+  elif kind == 'undefined':
+    member.cpp_type = 'embd::JSUndefined'
+    member.storage_type = 'embd::JSUndefined'
+    member.condition = 'v8_value->IsUndefined()'
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<'
+                         'embd::JSUndefined>(isolate, v8_value)};')
+    member.to_v8_type = 'embd::JSUndefined'
+    member.header_includes.add('#include "embedder/v8_traits.h"')
+  else:
+    # any / object / record / Promise: 统一用 embd::ScriptValue 承载(与
+    # type_map 对未知复合类型的映射一致), 只保留对象/数组的检查。
+    member.kind = kind
+    member.cpp_type = 'embd::ScriptValue'
+    member.storage_type = 'embd::ScriptValue'
+    if kind == 'object' or kind in ('record', 'promise'):
+      member.condition = 'v8_value->IsObject()'
+    else:
+      member.condition = None  # any: 兜底分支
+    member.conversion = ('auto&& blink_value{embd::V8GetArgValue<'
+                         'embd::ScriptValue>(isolate, v8_value)};')
+    member.to_v8_type = 'embd::ScriptValue'
+    member.header_includes.add('#include "embedder/script_value.h"')
+    member.clear = '%s.Clear();' % member.var
+
+  member.header_includes.discard('')
+  return member
+
+
+def _MakeNullUnionMember() -> UnionMember:
+  """联合类型包含 null 时的 kNull 成员(仅谓词/ToV8, 无存储)。"""
+  member = UnionMember('Null', 'null')
+  member.idl_text = 'null'
+  member.is_null = True
+  member.cpp_type = 'std::nullptr_t'
+  member.condition = 'v8_value->IsNullOrUndefined()'
+  member.value_expr = ''
+  member.step = _UNION_MEMBER_STEPS['null']
+  member.to_v8_type = 'std::nullptr_t'
+  return member
+
+
+def _CollectUnionIds() -> dict:
+  """union 类名 -> 别名 typedef 名列表(interface_name_map.json 的映射项)。
+
+  匿名 union 的登记项(键就是类名, 带 'anonymous')不是别名, 跳过。
+  """
+  union_aliases = {}
+  for name, info in g_name_map.items():
+    if not isinstance(info, dict) or info.get('type') != 'v8_union':
+      continue
+    if info.get('anonymous'):
+      continue
+    union_aliases.setdefault(info.get('class_name'), []).append(name)
+  return union_aliases
+
+
+def UnionAliasNames(class_name: str, extra=()) -> List[str]:
+  """某个 union 类的全部 typedef 别名(interface_name_map.json + extra)。"""
+  return sorted(set(_CollectUnionIds().get(class_name, ())) | set(extra))
+
+
+def BuildUnionDef(node: Any,
+                  aliases: Optional[List[str]] = None) -> Optional[UnionDef]:
+  """union 类型(TypeNode 或 Typedef 定义)-> UnionDef; 非 union 返回 None。
+
+  aliases 缺省时从 interface_name_map.json 里取全部指向同一个 union 类的
+  typedef 名(结构相同的 union 共用一个类/文件, 所有别名都写进同一个头文件);
+  传 Typedef 定义时它自己的名字也算一个别名。
+  """
+  type_node = node
+  typedef_name = None
+  if getattr(node, 'cls', 'Type') != 'Type':
+    type_node = getattr(node, 'type', None)
+    typedef_name = getattr(node, 'name', None)
+  if type_node is None or not type_node.is_union:
+    return None
+  members, _ = FlattenUnionMembers(type_node)
+  if not members:
+    return None
+  if aliases is None:
+    aliases = UnionAliasNames(UnionClassName(type_node),
+                              (typedef_name,) if typedef_name else ())
+  return UnionDef(type_node, aliases)
+
+
+def CollectUnionTypes(definitions: List[Any]) -> List[Any]:
+  """文件里出现的全部 union 类型(TypeNode), 按类名去重、保持出现顺序。
+
+  遍历接口/命名空间/字典/回调/typedef 的成员类型(属性、操作与构造函数的
+  参数/返回值、字典字段、typedef 目标), 展开 sequence / FrozenArray /
+  Promise / record 直到找到 union —— typedef 命名的 union 与直接写在成员上的
+  匿名 union 都在这里收集, 因此生成时不必区分两者。
+  """
+  found = {}
+
+  def visit(type_node: Any) -> None:
+    if type_node is None:
+      return
+    if type_node.is_union:
+      found.setdefault(UnionClassName(type_node), type_node)
+      return  # 嵌套 union 会被扁平化, 不单独生成
+    inner = getattr(type_node, 'inner', None)
+    if inner is None:
+      return
+    if (type_node.is_sequence or type_node.is_frozen_array
+        or type_node.is_observable_array or type_node.is_promise):
+      visit(inner.type)
+    elif type_node.is_record:
+      visit(inner.value_type)
+
+  for defn in definitions or ():
+    for attr in getattr(defn, 'attributes', ()) or ():
+      visit(getattr(attr, 'type', None))
+    for op in getattr(defn, 'operations', ()) or ():
+      visit(getattr(op, 'return_type', None))
+      for arg in getattr(op, 'arguments', ()) or ():
+        visit(getattr(arg, 'type', None))
+    for ctor in getattr(defn, 'constructors', ()) or ():
+      for arg in getattr(ctor, 'arguments', ()) or ():
+        visit(getattr(arg, 'type', None))
+    for key in getattr(defn, 'keys', ()) or ():
+      visit(getattr(key, 'type', None))
+    if getattr(defn, 'cls', None) == 'Typedef':
+      visit(getattr(defn, 'type', None))
+    elif getattr(defn, 'cls', None) == 'Callback':
+      visit(getattr(defn, 'type', None))
+      for arg in getattr(defn, 'arguments', ()) or ():
+        visit(getattr(arg, 'type', None))
+  return list(found.values())
+
+
+def UnionTypedefAliases(definitions: List[Any]) -> dict:
+  """本文件里 union typedef 的别名: {union 类名: [typedef 名, ...]}。
+
+  匿名 union 的别名列表来自这里 + interface_name_map.json, 因此缓存缺失
+  (直接单文件生成)时也不会漏掉 `using {Typedef} = ...;`。
+  """
+  aliases = {}
+  for defn in definitions or ():
+    if getattr(defn, 'cls', None) != 'Typedef':
+      continue
+    type_node = getattr(defn, 'type', None)
+    if type_node is None or not type_node.is_union:
+      continue
+    aliases.setdefault(UnionClassName(type_node), []).append(defn.name)
+  return aliases
+
+
+def _UnionShouldDispatch(member: UnionMember) -> bool:
+  """无条件(兜底)成员必须是派发链的最后一个。"""
+  return member.condition is None
+
+
+def _ContentTypeRef(member: UnionMember) -> str:
+  """成员枚举值的限定写法(enum class 的枚举量必须用枚举名限定)。"""
+  return 'ContentType::%s' % member.content_type
+
+
+def _GenUnionCreateBody(union_def: UnionDef) -> str:
+  """Create(): Web IDL 联合类型转换算法的派发链(不含异常分支)。"""
+  class_name = union_def.class_name
+  lines = []
+  dispatch_members = union_def.DispatchMembers()
+  has_last_resort = any(_UnionShouldDispatch(member)
+                        for member in dispatch_members)
+  for member in dispatch_members:
+    if member.is_null:
+      lines.append('  if (%s) {' % member.condition)
+      lines.append('    return embd::MakeThreadCppgcObject<%s>(nullptr);'
+                   % class_name)
+      lines.append('  }')
+      continue
+    if member.condition:
+      lines.append('  if (%s) {' % member.condition)
+    else:
+      # 兜底成员(字符串 / any): 任何值都可以转换。
+      lines.append('  {')
+    for line in member.conversion.split('\n'):
+      lines.append('    ' + line)
+    value = ('std::move(blink_value)' if member.move_effective
+             else member.value_expr or 'blink_value')
+    lines.append('    return embd::MakeThreadCppgcObject<%s>(%s);'
+                 % (class_name, value))
+    lines.append('  }')
+  if not has_last_resort:
+    lines.append('  return nullptr;')
+  return '\n'.join(lines)
+
+
+def _GenUnionCheckBody(union_def: UnionDef) -> str:
+  """Check(): 与 Create 相同的谓词链, 兜底成员使结果恒为 true。"""
+  conditions = [member.condition for member in union_def.DispatchMembers()]
+  if any(condition is None for condition in conditions):
+    return ('  // The union has a member type that accepts any value\n'
+            '  // (string / any): every value matches.\n'
+            '  return true;')
+  lines = []
+  seen = set()
+  for condition in conditions:
+    if condition in seen:
+      continue
+    seen.add(condition)
+    lines.append('  if (%s) {' % condition)
+    lines.append('    return true;')
+    lines.append('  }')
+  lines.append('  return false;')
+  return '\n'.join(lines)
+
+
+def _UnionNeedsIsolate(union_def: UnionDef) -> bool:
+  """Check() 的谓词是否需要 isolate(HasInstance / 联合成员检查)。"""
+  return 'isolate' in _GenUnionCheckBody(union_def)
+
+
+def _GenUnionCheckDef(union_def: UnionDef) -> str:
+  """Check() 的定义(未使用 isolate 时不写形参名, 避免未使用告警)。"""
+  class_name = union_def.class_name
+  prefix = 'bool %s::Check(' % class_name
+  isolate_param = ('v8::Isolate* isolate, ' if _UnionNeedsIsolate(union_def)
+                   else 'v8::Isolate*, ')
+  lines = [prefix + isolate_param,
+           ' ' * len(prefix) + 'v8::Local<v8::Value> v8_value) {']
+  lines.append(_GenUnionCheckBody(union_def))
+  lines.append('}')
+  return '\n'.join(line.rstrip() for line in lines)
+
+
+def _GenUnionConstructorDecls(union_def: UnionDef) -> str:
+  """成员构造函数声明(头文件)。"""
+  lines = []
+  for member in union_def.members:
+    if member.is_null:
+      lines.append('  explicit %s(std::nullptr_t) : content_type_(%s) {}'
+                   % (union_def.class_name, _ContentTypeRef(member)))
+    elif member.is_gc:
+      lines.append('  explicit %s(%s* value)\n'
+                   '      : content_type_(%s), %s(value) {\n'
+                   '    BT_DCHECK(value);\n'
+                   '  }'
+                   % (union_def.class_name, member.cpp_type,
+                      _ContentTypeRef(member), member.var))
+    elif member.move_effective:
+      lines.append('  explicit %s(const %s& value);\n'
+                   '  explicit %s(%s&& value);'
+                   % (union_def.class_name, member.cpp_type,
+                      union_def.class_name, member.cpp_type))
+    else:
+      lines.append('  explicit %s(%s value)\n'
+                   '      : content_type_(%s), %s(value) {}'
+                   % (union_def.class_name, member.cpp_type,
+                      _ContentTypeRef(member), member.var))
+  return '\n\n'.join(lines)
+
+
+def _GenUnionAccessorDecls(union_def: UnionDef) -> str:
+  """成员访问器 Is/GetAs/Set 声明(头文件)。"""
+  blocks = []
+  for member in union_def.members:
+    lines = ['  bool Is%s() const { return content_type_ == %s; }'
+             % (member.name, _ContentTypeRef(member))]
+    if not member.is_null:
+      if member.is_gc:
+        lines.append('  %s* GetAs%s() const {\n'
+                     '    BT_DCHECK_EQ(content_type_, %s);\n'
+                     '    return %s.Get();\n'
+                     '  }' % (member.cpp_type, member.name,
+                              _ContentTypeRef(member), member.var))
+        lines.append('  void Set(%s* value) {\n'
+                     '    BT_DCHECK(value);\n'
+                     '    Clear();\n'
+                     '    %s = value;\n'
+                     '    content_type_ = %s;\n'
+                     '  }' % (member.cpp_type, member.var,
+                              _ContentTypeRef(member)))
+      else:
+        # 字符串/序列等值成员以 const& 返回(避免拷贝), 其余按值返回。
+        return_type = ('const %s&' % member.cpp_type if member.move_effective
+                       else member.cpp_type)
+        lines.append('  %s GetAs%s() const {\n'
+                     '    BT_DCHECK_EQ(content_type_, %s);\n'
+                     '    return %s;\n'
+                     '  }' % (return_type, member.name,
+                              _ContentTypeRef(member), member.var))
+        if member.move_effective:
+          lines.append('  void Set(const %s& value);\n'
+                       '  void Set(%s&& value);'
+                       % (member.cpp_type, member.cpp_type))
+        else:
+          lines.append('  void Set(%s value) {\n'
+                       '    Clear();\n'
+                       '    %s = value;\n'
+                       '    content_type_ = %s;\n'
+                       '  }' % (member.cpp_type, member.var,
+                                _ContentTypeRef(member)))
+    else:
+      lines.append('  void Set(std::nullptr_t) {\n'
+                   '    Clear();\n'
+                   '    content_type_ = %s;\n'
+                   '  }' % _ContentTypeRef(member))
+    blocks.append('\n'.join(lines))
+  return '\n\n'.join(blocks)
+
+
+def _GenUnionMemberVars(union_def: UnionDef) -> str:
+  lines = []
+  for member in union_def.members:
+    if member.is_null:
+      continue
+    lines.append('  %s %s;' % (member.storage_type, member.var))
+  return '\n'.join(lines)
+
+
+def _GenUnionConstructorDefs(union_def: UnionDef) -> str:
+  """move-effective 成员(const&/&&)的构造函数定义(源文件)。"""
+  blocks = []
+  for member in union_def.members:
+    if member.is_null or member.is_gc or not member.move_effective:
+      continue
+    blocks.append('%s::%s(const %s& value)\n'
+                  '    : content_type_(%s), %s(value) {}'
+                  % (union_def.class_name, union_def.class_name,
+                     member.cpp_type, _ContentTypeRef(member), member.var))
+    blocks.append('%s::%s(%s&& value)\n'
+                  '    : content_type_(%s), %s(std::move(value)) {}'
+                  % (union_def.class_name, union_def.class_name,
+                     member.cpp_type, _ContentTypeRef(member), member.var))
+  return '\n\n'.join(blocks)
+
+
+def _GenUnionAccessorDefs(union_def: UnionDef) -> str:
+  """move-effective 成员的 Set 定义(源文件)。"""
+  blocks = []
+  for member in union_def.members:
+    if member.is_null or member.is_gc or not member.move_effective:
+      continue
+    blocks.append('void %s::Set(const %s& value) {\n'
+                  '  Clear();\n'
+                  '  %s = value;\n'
+                  '  content_type_ = %s;\n'
+                  '}'
+                  % (union_def.class_name, member.cpp_type, member.var,
+                     _ContentTypeRef(member)))
+    blocks.append('void %s::Set(%s&& value) {\n'
+                  '  Clear();\n'
+                  '  %s = std::move(value);\n'
+                  '  content_type_ = %s;\n'
+                  '}'
+                  % (union_def.class_name, member.cpp_type, member.var,
+                     _ContentTypeRef(member)))
+  return '\n\n'.join(blocks)
+
+
+def _GenUnionToV8Cases(union_def: UnionDef) -> str:
+  """ToV8() 的 switch 分支。"""
+  lines = []
+  for member in union_def.members:
+    if member.is_null:
+      expression = 'v8::Null(script_state->GetIsolate())'
+    else:
+      expression = ('embd::ToV8Traits<%s>::ToV8(script_state, %s)'
+                    % (member.to_v8_type,
+                       '%s.Get()' % member.var if member.is_gc else member.var))
+    lines.append('    case ContentType::%s:\n      return %s;'
+                 % (member.content_type, expression))
+  return '\n'.join(lines)
+
+
+def _GenUnionTraceBody(union_def: UnionDef) -> str:
+  lines = ['  visitor->Trace(%s);' % member.var
+           for member in union_def.members if member.trace]
+  lines.append('  embd::UnionBase::Trace(visitor);')
+  return '\n'.join(lines)
+
+
+def _GenUnionClearBody(union_def: UnionDef) -> str:
+  lines = ['  %s' % member.clear for member in union_def.members if member.clear]
+  if not lines:
+    lines.append('  // 成员都是可平凡重置的值类型: 无需清理。')
+  return '\n'.join(lines)
+
+
+def generate_union_header(union_def: UnionDef, namespace: str) -> str:
+  """v8_union_{members}.h -- 联合类型类 + typedef 别名。"""
+  deps_headers = set()
+  forward_decls = set()
+  for member in union_def.members:
+    deps_headers |= member.header_includes
+    forward_decls |= member.forward_decls
+  aliases = '\n'.join('using %s = %s;' % (alias, union_def.class_name)
+                      for alias in union_def.aliases)
+  return cleanup_spacing(UNION_HEADER.format(
+      namespace=namespace,
+      deps_headers='\n'.join(sorted(deps_headers)),
+      declaration_class='\n'.join(sorted(forward_decls)),
+      class_name=union_def.class_name,
+      content_types=', '.join(member.content_type
+                              for member in union_def.members),
+      idl_name=union_def.idl_name,
+      constructors=_GenUnionConstructorDecls(union_def),
+      accessors=_GenUnionAccessorDecls(union_def),
+      member_vars=_GenUnionMemberVars(union_def),
+      typedef_aliases=aliases))
+
+
+def generate_union_source(union_def: UnionDef, namespace: str) -> str:
+  """v8_union_{members}.cpp -- Create/Check/ToV8/Trace/Clear 实现。"""
+  deps_headers = set()
+  for member in union_def.members:
+    deps_headers |= member.source_includes
+  return cleanup_spacing(UNION_CPP.format(
+      namespace=namespace,
+      file_base=union_def.file_base,
+      class_name=union_def.class_name,
+      deps_headers='\n'.join(sorted(deps_headers)),
+      create_body=_GenUnionCreateBody(union_def),
+      check_def=_GenUnionCheckDef(union_def),
+      constructor_defs=_GenUnionConstructorDefs(union_def),
+      accessor_defs=_GenUnionAccessorDefs(union_def),
+      to_v8_cases=_GenUnionToV8Cases(union_def),
+      trace_body=_GenUnionTraceBody(union_def),
+      clear_body=_GenUnionClearBody(union_def)))
+
+
+def GenerateV8UnionFiles(union_def: UnionDef, namespace: str, out_dir: Path,
+                         dry_run: bool) -> List[str]:
+  """写出一个 union 类型的 {file_base}.h / {file_base}.cpp。"""
+  files = [
+      (f'{union_def.file_base}.h', generate_union_header(union_def, namespace)),
+      (f'{union_def.file_base}.cpp',
+       generate_union_source(union_def, namespace)),
+  ]
+  written = []
+  for name, code in files:
+    WriteOutput(out_dir, name, code, dry_run)
+    written.append(name)
+  return written
 
 
 #
@@ -815,9 +1977,10 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
     try:
       with open(cache_file, 'r', encoding='utf-8') as f:
         data = json.load(f)
-      # 旧格式缓存（无接口信息 / 文件快照 / 自动分配的 tag）：重建。
+      # 旧格式缓存（无接口信息 / 文件快照 / 自动分配的 tag / 生成器版本不符）：重建。
       needs_rebuild = (INFO_INTERFACE_NAMES not in data
                        or data.get(INFO_FILES) != _idl_file_snapshot(root_dir)
+                       or data.get(INFO_GENERATOR_VERSION) != _GENERATOR_VERSION
                        or not _CacheHasInterfaceTags(data))
       if not needs_rebuild:
         for key in _INFO_KEYS:
@@ -828,6 +1991,7 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
       pass  # 缓存异常则重新构建
 
   _, parsed, _ = ParseIDLFiles(root_dir)
+  typedefs = []
   for idl_file, ast in parsed:
     for defn in ast.definitions:
       if defn.cls == 'Interface':
@@ -844,11 +2008,52 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
         }
       elif defn.cls == 'Dictionary':
         g_name_map[defn.name] = {
-            'type': 'v8_struct',
-            'file_name': to_lowercase(defn.name),
-            'class_name': defn.name,
+            'type': 'v8_dictionary',
+            # 生成文件与类名带 V8 前缀(与接口桥接 v8_{name}.h/V8{Name}、
+            # 联合类型 v8_union_*.h/V8Union... 一致):
+            #   dictionary ResultOptional -> v8_result_optional.h + V8ResultOptional
+            'file_name': 'v8_' + to_lowercase(defn.name),
+            'class_name': 'V8' + defn.name,
             'iface_name': defn.name,
         }
+      elif defn.cls == 'Typedef':
+        typedefs.append(defn)
+
+  # 联合类型在第二遍登记（接口 / 字典 / typedef 都已在映射里之后）：
+  #   * union typedef -> 以 typedef 名为键（结构相同的 union 共用 class_name /
+  #     file_name，多个别名指向同一个文件）；
+  #   * 匿名 union（直接写在成员上的 `(A or B)`）-> 以类名为键，带
+  #     'anonymous' 标记（它不是别名）。
+  # 类名 / 文件名只由成员类型决定，不依赖成员种类，因此登记顺序无关紧要。
+  # xmake 规则据此把生成的 v8_union_*.cpp 加入编译；依赖头解析也用它。
+  for defn in typedefs:
+    type_node = getattr(defn, 'type', None)
+    if type_node is None or not type_node.is_union:
+      continue
+    if not FlattenUnionMembers(type_node)[0]:
+      continue
+    g_name_map[defn.name] = {
+        'type': 'v8_union',
+        'file_name': UnionFileBase(type_node),
+        'class_name': UnionClassName(type_node),
+        'iface_name': defn.name,
+    }
+
+  all_definitions = [defn for _, ast in parsed for defn in ast.definitions]
+  named_unions = {
+      info.get('class_name') for info in g_name_map.values()
+      if isinstance(info, dict) and info.get('type') == 'v8_union'}
+  for type_node in CollectUnionTypes(all_definitions):
+    class_name = UnionClassName(type_node)
+    if class_name in named_unions:
+      continue  # 已有 typedef 名字（映射项以 typedef 名为键），无需匿名登记
+    g_name_map[class_name] = {
+        'type': 'v8_union',
+        'file_name': UnionFileBase(type_node),
+        'class_name': class_name,
+        'iface_name': class_name,
+        'anonymous': True,
+    }
 
   # 按全量接口的继承关系自动分配 tag/max_subclass_tag，写入映射项并随
   # 缓存持久化（见 _ComputeInterfaceTags）。
@@ -871,6 +2076,7 @@ def build_name_map(root_dir: Path, out_dir: Path) -> dict:
         target: [list(pair) for pair in pairs]
         for target, pairs in exposed_constructs.items()}
     data[INFO_FILES] = _idl_file_snapshot(root_dir)
+    data[INFO_GENERATOR_VERSION] = _GENERATOR_VERSION
     with open(tmp_file, 'w', encoding='utf-8') as f:
       json.dump(data, f, ensure_ascii=False, indent=2)
     tmp_file.replace(cache_file)
@@ -884,8 +2090,14 @@ INFO_INTERFACE_NAMES = '__interface_names__'
 INFO_GLOBAL_NAMES = '__global_names__'
 INFO_EXPOSED_CONSTRUCTS = '__exposed_constructs__'
 INFO_FILES = '__files__'
+INFO_GENERATOR_VERSION = '__generator_version__'
 _INFO_KEYS = (INFO_INTERFACE_NAMES, INFO_GLOBAL_NAMES, INFO_EXPOSED_CONSTRUCTS,
-              INFO_FILES)
+              INFO_FILES, INFO_GENERATOR_VERSION)
+
+# 名字映射的生成器版本：映射内容的结构变化（新增条目种类、字段语义变化）时
+# 递增，旧缓存自动重建 —— 否则仅 .idl 文件未变时缓存会一直停留在旧结构
+# （例如新增的 v8_union 匿名条目缺失，生成代码就会用错依赖头）。
+_GENERATOR_VERSION = 3
 
 
 def load_interface_info(out_dir: Path):
@@ -916,22 +2128,6 @@ def load_interface_info(out_dir: Path):
 
 
 def _CollectGlobalInfo(parsed):
-  """Collect the global object and the interfaces exposed onto it.
-
-  Mirrors json_gen_cpp's exposed_constructs mechanism, driven by the Web IDL
-  extended attributes instead of a JSON field:
-
-    [Global=Name]  on an interface marks it as the global object of the
-                   environment "Name";
-    [Exposed=Name] on an interface exposes it onto the interface whose name
-                   is "Name" (the value may be a list).  The exposure target
-                   does not have to declare [Global=...].
-
-  Returns (global_names, exposed_constructs):
-    global_names       {environment name: global interface name}
-    exposed_constructs {target interface name:
-                        [(exposed interface name, C++ class name), ...]}
-  """
   interfaces = []
   for _, ast in parsed:
     for defn in ast.definitions:
@@ -965,16 +2161,6 @@ def GenerateV8InterfaceFiles(iface: InterfaceNode, namespace: str, out_dir: Path
                            exposed_constructs: Optional[dict] = None,
                            name_lower: Optional[str] = None
                            ) -> Optional[List[str]]:
-  """V8 bridge files for one definition; None if the kind is not handled.
-
-  name_lower: 输出文件 basename（v8_{name_lower}.h/.cpp）。由调用方传入
-  源文件 stem（与 interface_name_map.json 的 file_name 一致）；缺省回退到
-  to_lowercase(class_name)。
-
-  exposed_constructs: {global interface name: [(name, class_name), ...]} --
-  interfaces declared [Exposed=...] onto this interface.  Only the global
-  object gets the ExposedConstructCallbacks + InstallExposedConstructs.
-  """
   if iface.cls != 'Interface':
     return None
   if name_lower is None:
@@ -998,7 +2184,9 @@ def GenerateV8DictionaryFiles(iface: InterfaceNode, namespace: str, out_dir: Pat
                            ) -> Optional[List[str]]:
   if iface.cls != 'Dictionary':
     return None
-  name_lower = to_lowercase(iface.name)
+  # 文件名带 v8_ 前缀(dictionary ResultOptional -> v8_result_optional.h/.cpp)。
+  name_lower = (_NameMapEntry(iface.name).get('file_name')
+                or ('v8_' + to_lowercase(iface.name)))
   files = [
       (f'{name_lower}.h', generate_dictionary_header(iface, namespace)),
       (f'{name_lower}.cpp', generate_dictionary_source(iface, namespace)),
@@ -1087,6 +2275,22 @@ def main(argv: Optional[List[str]] = None) -> int:
                                          args.dry_run, interface_names)
         if written is None:
           continue
+
+  # 联合类型（typedef 命名的与直接写在成员上的匿名 union）统一生成：
+  # typedef (A or B) Name;      -> v8_union_{a}_{b}.h/.cpp（含 using Name = ...）
+  # void f((A or B) value);     -> v8_union_{a}_{b}.h/.cpp（同一个类/文件）
+  # 类名/文件名只由成员类型决定，同一 union 只写一次，全部 typedef 别名一起
+  # 写进头文件。
+  definitions = [defn for _, ast in parsed for defn in ast.definitions]
+  file_aliases = UnionTypedefAliases(definitions)
+  for type_node in CollectUnionTypes(definitions):
+    class_name = UnionClassName(type_node)
+    union_def = BuildUnionDef(
+        type_node,
+        aliases=UnionAliasNames(class_name, file_aliases.get(class_name, [])))
+    if union_def is None:
+      continue
+    GenerateV8UnionFiles(union_def, args.namespace, out_dir, args.dry_run)
   return 0
 
 

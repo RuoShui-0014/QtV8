@@ -9,9 +9,9 @@
 #include "embedder/v8_binding.h"
 #include "embedder/v8_per_isolate_data.h"
 #include "embedder/v8_traits.h"
-#include "http_response.h"
 #include "run_loop/task_runner.h"
 #include "v8-primitive.h"
+#include "v8_http_response.h"
 
 namespace qtv8 {
 
@@ -110,8 +110,8 @@ void Request::Send(embd::ScriptState* script_state, const embd::String& data) {
                   if (!callback) {
                     return;
                   }
-                  HttpResponse* resp{
-                      embd::MakeThreadCppgcObject<HttpResponse>()};
+                  V8HttpResponse* resp{
+                      embd::MakeThreadCppgcObject<V8HttpResponse>()};
                   resp->status_code = response.status_code;
                   resp->body = response.body;
                   resp->status_text = response.status_text;
@@ -120,7 +120,8 @@ void Request::Send(embd::ScriptState* script_state, const embd::String& data) {
                   resp->effective_url = response.effective_url;
                   auto* script_state{callback->IncumbentScriptState()};
                   std::vector<v8::Local<v8::Value>> args{
-                      embd::ToV8Traits<HttpResponse>::ToV8(script_state, resp)};
+                      embd::ToV8Traits<V8HttpResponse>::ToV8(script_state,
+                                                             resp)};
                   callback->Call(weak_this->ToV8(script_state), args);
                 },
                 uv::TaskRunner::kNormal);

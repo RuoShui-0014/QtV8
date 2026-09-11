@@ -67,7 +67,7 @@ class IDLTypeParseTest(unittest.TestCase):
         self.assertEqual(t2.name, "unsigned long long")
         self.assertTrue(t2.nullable)
         self.assertEqual(t2.cpp_type(), "uint64_t")
-        # 自定义(接口/结构体)类型 + 可空: 本身是指针, 类型不变
+        # 自定义(接口/字典)类型 + 可空: 本身是指针, 类型不变
         t3 = IDLType("Foo?")
         self.assertEqual(t3.kind, "typeref")
         self.assertEqual(t3.name, "Foo")
@@ -214,7 +214,7 @@ class IDLTypeParseTest(unittest.TestCase):
             self.assertEqual(IDLType(raw).define_cpp_type(is_arg), expected, (raw, is_arg))
 
     def test_nullable_boundary_helpers(self):
-        """C++ 边界可空判定: string? 与接口/结构体 Foo? 可表达 null,
+        """C++ 边界可空判定: string? 与接口/字典 Foo? 可表达 null,
         数值/复合类型没有 null 表示, '?' 在边界不生效。"""
         from type_map import is_nullable_arg_type, is_nullable_string_type
         self.assertTrue(is_nullable_string_type("string?"))
@@ -381,7 +381,7 @@ def _make_nullable_demo_interface() -> dict:
             "args": ["string?", "optional Foo?"],
             "ExceptionState": True,
         },
-        "structs": [{
+        "dictionaries": [{
             "name": "NullableBag",
             "fields": [
                 {"name": "note", "type": "string?"},
@@ -416,10 +416,10 @@ class NullableEndToEndTest(unittest.TestCase):
         self.assertIn("Foo", defn.dependencies)  # '?' 不影响依赖收集
         header = binding.generate_v8_bindings_header(defn)
         source = binding.generate_v8_bindings_source(defn)
-        struct = data["structs"][0]
-        struct_header = binding.generate_struct_header(defn, struct)
-        struct_source = binding.generate_struct_source(defn, struct)
-        return defn, header, source, struct_header, struct_source
+        dictionary = data["dictionaries"][0]
+        dictionary_header = binding.generate_dictionary_header(defn, dictionary)
+        dictionary_source = binding.generate_dictionary_source(defn, dictionary)
+        return defn, header, source, dictionary_header, dictionary_source
 
     def _skeleton_artifacts(self):
         import gen_cpp_source as skeleton
@@ -429,17 +429,17 @@ class NullableEndToEndTest(unittest.TestCase):
         source = skeleton.generate_cpp_source(defn)
         return header, source
 
-    def test_struct_nullable_fields(self):
-        _, _, _, struct_header, struct_source = self._binding_artifacts()
+    def test_dictionary_nullable_fields(self):
+        _, _, _, dictionary_header, dictionary_source = self._binding_artifacts()
         # 字段 C++ 类型与不带 '?' 一致: string? -> embd::String, Foo? -> Member<Foo>
-        self.assertIn("embd::String note", struct_header)
-        self.assertIn("cppgc::Member<Foo> item", struct_header)
-        self.assertIn("std::vector<Foo*> items", struct_header)
-        self.assertIn("class Foo;", struct_header)     # 前置声明取自绝对类型名
-        self.assertIn('#include "foo.h"', struct_source)
-        self.assertIn("visitor->Trace(item);", struct_source)
-        self.assertNotIn("visitor->Trace(items);", struct_source)
-        for text in (struct_header, struct_source):
+        self.assertIn("embd::String note", dictionary_header)
+        self.assertIn("cppgc::Member<Foo> item", dictionary_header)
+        self.assertIn("std::vector<Foo*> items", dictionary_header)
+        self.assertIn("class Foo;", dictionary_header)     # 前置声明取自绝对类型名
+        self.assertIn('#include "foo.h"', dictionary_source)
+        self.assertIn("visitor->Trace(item);", dictionary_source)
+        self.assertNotIn("visitor->Trace(items);", dictionary_source)
+        for text in (dictionary_header, dictionary_source):
             self.assertNotIn("Foo?", text)
             self.assertNotIn("string?", text)
 

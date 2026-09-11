@@ -29,6 +29,12 @@ add_rules(
         unused_result = false
     }
 )
+if is_mode("debug") then 
+    add_rules(
+        "plugin.compile_commands.autoupdate",
+        { outputdir = ".vscode", lsp = "clangd" }
+    )
+end
 
 includes("src")
 includes("src/base")

@@ -12,12 +12,14 @@ Web IDL → V8 桥接代码生成工具链（参照 Chromium 的 WebIDL → V8 b
 | `ply/` | 内置 PLY 词法/语法分析库 |
 | `json5/` | 内置 json5 解析器（供 interface_name_map 等 json5 场景使用） |
 | `idl_ast.py` | **AST 转换器**：把 `idl_parser` 的 AST 完整转换为 **JSON 格式** 与 **py 类格式**（InterfaceDef 风格成员属性） |
-| `code_template.py` | C++ 代码模板：复用 `json_gen_cpp/code_template.py`（importlib 加载，单一模板源）+ IDL 专属模板（枚举/typedef/重载分发） |
+| `code_template.py` | C++ 代码模板：复用 `json_gen_cpp/code_template.py`（importlib 加载，单一模板源）+ IDL 专属模板（枚举/typedef/联合类型/重载分发） |
 | `type_map.py` | 类型映射：字符串驱动（与 json 工具链同款 `get_type_cpp`/`is_base_idl_type` 等）+ `TypeNode` 辅助（`GetTypeCpp`/`IsBaseType` 等） |
 | `utils.py` | 共享辅助：命名转换、缩进、扩展属性查询、IDL 文件解析等 |
 | `gen_cpp_source.py` | **骨架生成器**：接口 → `{name_lower}.h/.cpp`；枚举/typedef → 头文件 |
-| `gen_cpp_binding.py` | **V8 桥接生成器**：接口 → `v8_{name_lower}.h/.cpp`；字典 → `{name_lower}.h/.cpp`（DictionaryBase 子类）；暴露关系自动生成 |
+| `gen_cpp_binding.py` | **V8 桥接生成器**：接口 → `v8_{name_lower}.h/.cpp`；字典 → `v8_{name_lower}.h/.cpp`（`V8{Name}` + `embd::DictionaryBase` 子类）；联合类型 → `v8_union_{成员}.h/.cpp`；暴露关系自动生成 |
 | `idl_ast_test.py` | AST 转换环节的测试 |
+| `gen_cpp_binding_union_test.py` | 联合类型生成环节的测试 |
+| `gen_cpp_binding_dictionary_test.py` | 字典命名测试（`v8_{name}.h/.cpp` + `class V8{Name}`） |
 
 > `gen_v8_binding.py` 已并入 `gen_cpp_binding.py`（V8 桥接 + 字典生成 + 暴露生成，
 > 与 json 工具链同构）。
@@ -29,9 +31,10 @@ Web IDL → V8 桥接代码生成工具链（参照 Chromium 的 WebIDL → V8 b
 | 定义 | 生成文件 |
 |---|---|
 | `interface` | `{name_lower}.h/.cpp`（骨架由 gen_cpp_source.py 生成）+ `v8_{name_lower}.h/.cpp`（桥接由 gen_cpp_binding.py 生成） |
-| `dictionary` | `{name_lower}.h/.cpp`（`embd::DictionaryBase` 子类，由 gen_cpp_binding.py 生成，对应 json 的 structs） |
+| `dictionary` | `v8_{name_lower}.h/.cpp`（`class V8{Name} : embd::DictionaryBase`，由 gen_cpp_binding.py 生成，对应 json 的 dictionaries） |
 | `enum` | `{name_lower}.h`（`enum class`，gen_cpp_source.py） |
-| `typedef` | `{name_lower}.h`（`using` 别名，gen_cpp_source.py） |
+| `typedef`（普通类型） | `{name_lower}.h`（`using` 别名，gen_cpp_source.py） |
+| `typedef`（**联合类型**） | `v8_union_{成员名}.h/.cpp`（联合类型类 + 全部别名，由 gen_cpp_binding.py 生成，见"联合类型"一节） |
 
 ### 生成 V8 桥接（主生成器）
 
@@ -75,10 +78,33 @@ python gen_cpp_source.py <input> --root-dir <dir> --output-dir <dir> [--namespac
 - **V8 桥接**：构造函数/属性/操作回调、可选参数 `embd::CheckOptionArg`、变长参数
   `embd::V8GetVariadicArgValue`、同名操作与多构造器的按参数个数重载分发、
   `InstallInterfaceTemplate`（常量/属性/操作/暴露接口安装）、引用表 `GetRefTableOfV8{Name}`。
-- **字典**：字段（对象字段 `cppgc::Member<T>` + 前置声明）、JS 对象 ↔ C++ 的
-  `Create`/`FillTemplateProperties`/`FillValues`/`Trace`。
-- 未生成（跳过并提示）：`namespace`、`callback`、`includes`、特殊操作
-  （`getter/setter/deleter` 命名属性拦截）、typeref 常量、错误恢复节点。
+- **成员扩展属性（安装语义）**：`[NotEnumerable]` 使属性/操作安装 `v8::DontEnum`
+  （不出现在 `for-in` / `Object.keys`）；`[LegacyUnforgeable]` 使属性/操作安装到
+  **实例**（`embd::Dependence::kInstance`）并带 `v8::DontDelete` —— 成为每个实例
+  不可删除的自有访问器/函数属性（不再上原型，按 Web IDL `[Unforgeable]` 语义）；
+  两者可叠加。`[LegacyUnforgeable]` 只对非重载的普通成员有效：static/重载操作或
+  static 属性上的声明会打印提示并被忽略。
+- **命名/索引属性拦截器**：特殊操作 `getter` / `setter` / `deleter` 生成 V8 属性拦截器
+  —— 属性键参数是字符串类型（`DOMString` 等）为 **named**、整型（`long`/`unsigned
+  long` 等）为 **indexed**（与 json 工具链 `"handlers"` 条目的 `type: string/uint32`
+  对应）。每个拦截器产出：`v8_{name}.h` 中 `V8{Class}` 的静态回调声明、`v8_{name}.cpp`
+  中的回调定义（调用实现类按 json 约定手工提供的 `NamedGetter` / `IndexedGetter` /
+  `NamedSetter` / `IndexedSetter` / `NamedDeleter` / `IndexedDeleter`，返回
+  `absl::StatusOr`：错误或空值 → 回调返回 `v8::Intercepted::kNo` 走常规属性查找，
+  成功 → `kYes`）、引用表条目、以及 `InstallInterfaceTemplate` 中
+  `instance_object_template->SetHandler(...)` 的安装（`query`/`enumerator`/
+  `definer`/`descriptor` 槽位无 Web IDL 语法，保持 `nullptr`）。
+- **字典（dictionary）**：`v8_{name_lower}.h/.cpp` + `class V8{Name}`（字段：对象
+  字段用生成类名 `cppgc::Member<V8X>` + 前置声明、依赖头在源文件）、JS 对象 ↔ C++ 的
+  `Create`/`FillTemplateProperties`/`FillValues`/`Trace`。生成代码里的字典类型一律
+  用生成类名（`ArgItem<V8X>` / `V8GetArgValue<V8X>` / 签名 `V8X*`），因此
+  **手写实现也要用 `V8{Name}`**（原来的 `class {Name};` 前置声明会与真实类名冲突）。
+- **联合类型（union）**：`typedef (A or B) Name;` 与直接写在成员上的匿名
+  `(A or B)` → `v8_union_{a}_{b}.h/.cpp`（`V8Union{A}Or{B}` 联合类型类；typedef
+  命名时另加 `using Name = ...` 别名），见下方"联合类型"一节。
+- 未生成（跳过并提示）：`namespace`、`callback`、`includes`、typeref 常量、错误恢复节点；
+  接口**骨架**（gen_cpp_source.py）仍不声明拦截方法——实现类里按 json 工具链约定
+  补写 `NamedGetter` 等方法（参考 `src/core/test.h`）。
 
 ## 接口暴露（[Exposed=...] / [Global=...]）
 
@@ -100,6 +126,69 @@ interface Event { ... };
 - **`[LegacyNoInterfaceObject]` 接口没有构造函数，其 `[Exposed=...]` 失效**
   （不作为暴露源收集）。
 
+## 联合类型（union）
+
+```idl
+typedef (Request or USVString) HeadersInit;   // typedef 命名的 union
+void testUnion((Request or ResultOptional) option);   // 直接写在成员上的匿名 union
+```
+
+两种写法都生成**与 dictionary 同样布局的两个文件**（每个 union 类型一份，
+文件名/类名只由成员类型推导，与 Chromium 的 `v8_union_*` 命名一致）：
+
+| 生成物 | 内容 |
+|---|---|
+| `v8_union_request_usvstring.h` | `class V8UnionRequestOrUSVString final : public embd::UnionBase` + `ContentType` 枚举 + 成员访问器 +（typedef 命名时）`using HeadersInit = V8UnionRequestOrUSVString;` |
+| `v8_union_request_usvstring.cpp` | `Create()`（Web IDL 联合类型转换算法）、`Check()`、构造函数/`Set`、`ToV8()`、`Trace()`、`Clear()` |
+
+- **命名**：类名 `V8Union{A}Or{B}`（可空时追加 `OrNull`）、文件名
+  `v8_union_{a}_{b}`（成员名小写、`_` 连接）：`(Request or USVString)` →
+  `v8_union_request_usvstring.h/.cpp`，`(Request or ResultOptional)` →
+  `v8_union_request_resultoptional.h/.cpp`；成员访问器 `Is{A}()` / `GetAs{A}()` /
+  `Set(...)`、存储 `member_{a}_`（对象成员 `cppgc::Member<T>`，值成员直接存值）。
+- **typedef 与匿名写法同一个 union**：类名/文件名不含 typedef 名字，因此
+  `typedef (A or B) Name;` 与别处的 `(A or B)` 生成同一个类/文件；typedef 别名
+  （可能有多个，如 `typedef (A or B) X; typedef (A or B) Y;`）按名字排序写进该
+  头文件。C++ 侧参数类型是**别名**（`Name`，接口实现按 `Name*` 接收）或**类名**
+  （匿名写法：`V8Union{A}Or{B}*`）。
+- **成员类型**：接口（`V8X::HasInstance` + `ToWrappableUnsafe`）、字典
+  （`IsObject()` + `V8GetArgValue<T>`）、另一个 union 别名、字符串、数值/布尔、
+  `undefined`、`object`、`sequence<T>` / `FrozenArray<T>`（`std::vector<T>`）、
+  `null`（可空）。`record`/`Promise`/`ObservableArray` 等本工具链尚无对应 C++ 类型的
+  成员退化为 `embd::ScriptValue`（保留 `IsObject()` / `IsArray()` 检查）。
+- **转换算法**：`Create()` 按 `https://webidl.spec.whatwg.org/#es-union` 的分支顺序派发
+  —— `undefined` → `null` → 接口（**更派生者优先**，按 `interface_name_map.json` 的
+  `parent` 计算继承深度）→ 数组 → 字典/对象 → 布尔 → 数值 → 字符串/`any` 兜底；
+  字符串/`any` 能接受任何值，因此排在最后且**无条件**转换。没有兜底成员时，
+  `Create(v8_value, exception_state)` 抛 `TypeError`（`ThrowTypeErrorNotOfType`）
+  并返回 `nullptr`。
+- **嵌套/重复成员**：嵌套 union 展开（`((A or B) or C)` → `(A or B or C)`）、
+  重复成员去重；成员可空（`A?`）与 union 本身可空（`(A or B)?`）都生成 `kNull` 成员。
+- **在绑定里使用**（`type_map` 把 union 类型映射成生成类名/typedef 别名）：
+  参数检查 `embd::ArgItem<Name>`（`UnionBase` concept 重载 → 调用生成的 `Check()`）、
+  可空参数 `embd::NullableArgItem<Name>`、参数转换 `embd::V8GetArgValue<Name>`
+  （返回联合类型指针）、返回值 `embd::V8SetReturnValue(info, ptr)`（空指针 →
+  JS `null`）、`ToV8Traits<Name>`（字典字段 / `sequence<Name>` 元素）；字典里的
+  union 字段是 `cppgc::Member<V8Union...>`（生成类名 + 前置声明，依赖头在源文件）。
+  运行时支持见 `src/embedder/check_argument.h`、`v8_get_set_value.h`、
+  `v8_traits.h`（`ToV8Traits`）——`V8Union...` 只依赖 `embd::UnionBase` 这一个
+  concept，新增 union 类型不需要改 embedder。
+- **interface_name_map.json**：union typedef 以 **typedef 名**为键，匿名 union 以
+  **类名**为键（多一个 `"anonymous": true` 标记，避免被当成 typedef 别名）：
+  `{"type": "v8_union", "file_name": "v8_union_request_resultoptional",
+  "class_name": "V8UnionRequestOrResultOptional"}`（`file_name` 已含 `v8_` 前缀），
+  xmake 规则据此把生成的 `v8_union_*.cpp` 加入编译（同一 union 的多个条目按路径去重）。
+  映射结构变化时 `__generator_version__` 递增，旧缓存自动重建。
+- **测试**：`gen_cpp_binding_union_test.py`（命名 / 成员种类 / 派发顺序 / 可空 /
+  别名合并 / 匿名 union / 接口与字典的衔接 / name map 与端到端生成）。
+- **限制**：成员里的 typeref 按 `interface_name_map.json` 判定种类，非 union 的
+  typedef / 枚举别名没有映射项，会按接口处理（当前 `.webidl` 里没有这类用法）；
+  `record`/`Promise` 成员按上文退化为 `embd::ScriptValue`。
+
+```bash
+python -m unittest gen_cpp_binding_union_test -v
+```
+
 ## Web IDL 类型 → C++ 类型（type_map.py）
 
 `type_map.py` 采用 json 工具链同款**字符串驱动**映射（`IDL_CPP_MAP` + `get_type_cpp`），
@@ -114,12 +203,13 @@ interface Event { ... };
 | `float` / `double` | `float` / `double` |
 | `string`（typeref）/ `DOMString` / `ByteString` / `USVString` | `embd::String` |
 | `any` / `object` / `undefined` / `void` / `null` | `embd::ScriptValue` / `embd::ScriptObject` / `embd::JSUndefined` / `void` / `std::nullptr_t` |
-| `T`（其他接口/字典） | `T`（对象字段在字典中包 `cppgc::Member<T>`） |
+| `T`（其他接口） | `T`（对象字段在字典中包 `cppgc::Member<T>`） |
+| `T`（字典 dictionary） | `V8T`（生成的字典类，文件 `v8_{t_lower}.h`；对象字段包 `cppgc::Member<V8T>`） |
 | `sequence<T>` / `FrozenArray<T>` | `std::vector<T>`（对象元素为 `T*`） |
 | `Promise<T>` | `embd::ScriptPromise<T>` |
 | `record<K, V>` | `std::vector<std::pair<embd::String, V>>` |
-| 联合类型 | `embd::ScriptValue` |
-| 可空 `?`（`DOMString?` / `Foo?` 等） | 保持原类型 |
+| 联合类型 `(A or B)`（typedef 命名的与匿名的） | `V8Union{A}Or{B}`（生成的联合类型类，见"联合类型"一节；typedef 命名时另有 `using Name = ...` 别名可用） |
+| 可空 `?`（`DOMString?` / `Foo?` / `(A or B)?`） | 保持原类型（对象/接口/字典/union 本身就是指针，null → `nullptr`） |
 
 ### 可空类型（`?`）的绑定行为
 
@@ -156,9 +246,19 @@ interface Event { ... };
 `parent`（父接口名，`: Parent` 继承关系的来源）以及自动分配的 `tag` /
 `max_subclass_tag`（见"tag 自动分配"一节），供单文件生成时直接使用。
 
-缓存失效检测基于**文件快照对比**：新增 / 修改 / **删除** 任一 `.idl` 文件都会改变快照，
-触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存（无保留键，或
-`v8_interface` 项缺少 `parent`/`tag`/`max_subclass_tag`）自动重建。
+`v8_dictionary`（dictionary）与 `v8_union`（联合类型）映射项的 `file_name` / `class_name`
+就是生成文件名与类名，两者都带前缀：dictionary `ResultOptional` →
+`{"file_name": "v8_result_optional", "class_name": "V8ResultOptional"}`；
+union 是完整的 `v8_union_{成员名}`（已含 `v8_` 前缀，见"联合类型"一节）。
+union typedef 以 typedef 名为键，匿名 union（成员上的 `(A or B)`）以类名为键并带
+`"anonymous": true` 标记；两者都在 `build_name_map()` 的第二遍登记（全部接口/字典
+登记完成之后），且只依赖成员类型推导，不依赖成员种类，因此登记顺序无关紧要。
+
+缓存失效检测基于**文件快照对比**（新增 / 修改 / **删除** 任一 `.idl` 文件都会改变
+快照，触发缓存重建）**＋生成器版本**（`__generator_version__`：映射结构变化时递增，
+避免 `.idl` 未变而生成器升级后缓存停留在旧结构，例如缺匿名 union 条目）。
+旧格式缓存（无保留键、版本不符，或 `v8_interface` 项缺少
+`parent`/`tag`/`max_subclass_tag`）自动重建。
 单文件生成时通过 `load_interface_info()` 读取缓存，无需重新解析全部 `.idl`。
 
 ## tag 自动分配（kThisTag / kMaxSubclassTag）
@@ -307,14 +407,21 @@ python idl_parser\run_tests.py
 
 ## xmake 集成
 
-`src/interface/xmake.lua` 中 `interface` 目标通过 `add_rules("idl-gen-cpp")`
-（规则定义于 `src/tools/xmake.lua`）在 `on_config` 钩子自动生成：
+`src/tools/xmake.lua` 的 `webidl.cxx` 规则（`src/core`、`src/addon` 等目标通过
+`add_rules("webidl.cxx", { cxx_namespace = ... })` 启用）在 `on_prepare_files`
+阶段自动生成到 `{target:autogendir()}/rules/v8/webidl`（该目录同时加入
+`includedirs`）：
 
-- 先执行 `gen_cpp_binding.py --gen-info-file` 收集全部接口信息
-- 对每个 `.idl` 增量生成：源文件缺失、**任一 .idl 变更**（含跨文件暴露关系，
-  通过 `interface_name_map.json` 的 mtime 判断）或生成脚本更新时重新生成
-- 生成的 `v8_*.cpp` 自动加入编译目标
+- 先执行 `gen_cpp_binding.py --gen-info-file` 收集全部接口信息（脚本或任一
+  `.webidl` 变更时重建；状态记录在 `{target:dependir()}/webidl/build_script.dat`）；
+- 对每个 `.webidl` 增量生成：该文件 mtime 变化**或生成脚本（`gen_cpp_binding.py` /
+  `code_template.py` / `type_map.py` / `utils.py`）更新**时重新生成（生成逻辑变化后
+  旧产物可能缺少新文件，如新增的 `v8_union_*.h/.cpp`）；
+- 生成的源文件按 `interface_name_map.json` 的 `type` 加入编译目标：
+  `v8_interface` → `v8_{file_name}.h/.cpp`、`v8_dictionary` → `{file_name}.h/.cpp`、
+  `v8_union` → `{file_name}.h/.cpp`（`file_name` 已含 `v8_` 前缀；同一 union 的
+  多个 typedef 别名指向同一路径，按路径去重只加入一次）。
 
 ```bash
-xmake build interface
+xmake build webcore
 ```

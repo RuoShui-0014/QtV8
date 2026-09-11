@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # Copyright 2025 The QtV8 Authors
 # Use of this source code is governed by a BSD-style license that can be
 # found in the LICENSE file.
@@ -173,7 +173,7 @@ def generate_cpp_source(iface: InterfaceNode, namespace: str) -> str:
 # Dictionary class ({name_lower}.h / {name_lower}.cpp)
 #
 def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str:
-  """DictionaryBase subclass header, mirroring generate_struct_header()."""
+  """DictionaryBase subclass header, mirroring generate_dictionary_header()."""
   class_name = dict_node.name
   deps_headers = []
   declaration_class = []
@@ -195,7 +195,7 @@ def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str
     properties.append('%s %s%s;' %
                       (cpp, property_name,
                        '{%s}' % default_value if default_value else ''))
-  return cleanup_spacing(STRUCT_DATA_HEADER.format(
+  return cleanup_spacing(DICTIONARY_DATA_HEADER.format(
       namespace=namespace,
       deps_headers='\n'.join(sorted(set(deps_headers))),
       class_name=class_name,
@@ -204,7 +204,7 @@ def generate_dictionary_header(dict_node: DictionaryNode, namespace: str) -> str
 
 
 def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str:
-  """DictionaryBase subclass source, mirroring generate_struct_source()."""
+  """DictionaryBase subclass source, mirroring generate_dictionary_source()."""
   class_name = dict_node.name
   low_class_name = to_lowercase(class_name)
   deps_headers = ['#include "embedder/check_argument.h"']
@@ -238,7 +238,7 @@ def generate_dictionary_source(dict_node: DictionaryNode, namespace: str) -> str
         'embd::ToV8Traits<std::remove_pointer_t<decltype(std::declval<%s>().%s)%s>>'
         '::ToV8(script_state, %s)'
         % (class_name, property_name, template_type, property_name))
-  return cleanup_spacing(STRUCT_DATA_CPP.format(
+  return cleanup_spacing(DICTIONARY_DATA_CPP.format(
       namespace=namespace,
       class_name=class_name,
       low_class_name=low_class_name,

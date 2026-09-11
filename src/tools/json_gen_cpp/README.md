@@ -16,7 +16,8 @@
 ## 工具链
 
 ```
-JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{name}.h/.cpp) + struct 字典类
+JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{name}.h/.cpp) + 字典类
+                                          (v8_{dictionary_lower}.h/.cpp + class V8{Name})
               ──→ gen_cpp_source.py  ──→ C++ 接口类骨架 ({name}.h/.cpp)
 ```
 
@@ -24,11 +25,13 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 
 | 文件 | 作用 |
 |---|---|
-| `gen_cpp_binding.py` | **主生成器**：`*.json` → `v8_{name}.h/.cpp`（V8 桥接）+ struct → `{name_lower}.h/.cpp`（DictionaryBase 子类）；构建时由 xmake 自动调用 |
+| `gen_cpp_binding.py` | **主生成器**：`*.json` → `v8_{name}.h/.cpp`（V8 桥接）+ dictionary → `v8_{name_lower}.h/.cpp`（`V8{Name}`，DictionaryBase 子类）+ 联合类型 → `v8_union_{成员}.h/.cpp`；构建时由 xmake 自动调用 |
 | `gen_cpp_source.py` | `*.json` → 接口类骨架 `{name}.h/.cpp`（空实现，供手写填充） |
 | `code_template.py` | V8 桥接层 `.h/.cpp` 的代码模板 |
 | `type_map.py` | JSON/IDL 类型 ↔ C++ 类型映射与类型解析。类型表达式解析为 **`IDLType` 对象**（与 idl 工具链的 `TypeNode` 对齐），携带类型名/种类/可空等信息；同时保留字符串辅助 API（`is_*_type` / `get_*_type` 等） |
 | `type_map_test.py` | 类型解析单元测试（`python -m unittest type_map_test -v`） |
+| `gen_cpp_binding_union_test.py` | 联合类型生成测试（含与 `idl_gen_cpp` 的逐字节一致性比对） |
+| `gen_cpp_binding_dictionary_test.py` | 字典命名测试（`v8_{name}.h/.cpp` + `class V8{Name}`） |
 | `utils.py` | 命名转换、缩进等共享辅助 |
 | `json5/` | 内置 json5 解析器（支持注释、尾部逗号） |
 
@@ -53,6 +56,7 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 | `int64` / `long long` | `int64_t` | 64位整型 |
 | `uint64` / `unsigned long long` | `uint64_t` | 无符号64位整型 |
 | `double` | `double` | 浮点数 |
+| `DOMString` / `ByteString` / `USVString` | `embd::String` | Web 字符串类型（与 idl 工具链同名同映射，便于两条工具链共用同一份类型文本） |
 | `...` | `std::vector<embd::ScriptValue>` | 不定参数。参数中必须在最后一个 |
 
 ### 复合类型
@@ -60,9 +64,10 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 | JSON/IDL 类型 | C++ 类型 | 说明 |
 |---|---|---|
 | `function<T>` | `T*` | 回调函数；`T` 需继承 `embd::CallbackFunctionBase` 且构造函数唯一、参数为 `v8::Local<v8::Object>` |
-| `array<T>` | `std::vector<T>` | `T` 为接口/结构体类型时生成 `std::vector<T*>` |
+| `array<T>` | `std::vector<T>` | `T` 为接口/字典/联合类型时生成 `std::vector<T*>` |
 | `promise<T>` | `embd::ScriptPromise<T>` | Promise 返回值 |
-| *其他名称* | `类型名*` | 自定义接口/结构体类型（指针传递，自动生成前置声明与依赖头） |
+| `(A or B)` | `V8Union{A}Or{B}*` | **联合类型**（同 webidl/idl 的 union）：生成 `v8_union_{a}_{b}.h/.cpp`，见"联合类型"一节 |
+| *其他名称* | `类型名*` | 自定义接口/字典类型（指针传递，自动生成前置声明与依赖头） |
 
 ### 可空类型（`?`）
 
@@ -84,7 +89,7 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 
 生成的 V8 桥接代码会消费 `nullable` 信息（与 idl 工具链行为一致）：
 
-- **参数 / 属性值**：可空字符串（`string?`）与接口/结构体/回调类型（`Foo?`）
+- **参数 / 属性值**：可空字符串（`string?`）与接口/字典/回调类型（`Foo?`）
   的参数检查放行 JS `null`/`undefined`（`embd::NullableArgItem`），转换层把
   null 转成 `embd::String` 的 Null 态或空指针，C++ 实现可直接读取；
 - **返回值**：可空字符串返回值以 `embd::V8ReturnValue::kNullable` 设置，
@@ -95,6 +100,91 @@ JSON 定义文件 ──→ gen_cpp_binding.py ──→ V8 桥接代码 (v8_{na
 
 对应运行时见 `src/embedder/check_argument.h` 与
 `src/embedder/v8_get_set_value.h`；生成行为测试在 `type_map_test.py`。
+
+### 联合类型（`(A or B)`）
+
+与 webidl/`idl_gen_cpp` 的 union 同义。两种写法：
+
+**1) 直接写在成员类型上（匿名联合类型）**
+
+```json5
+{
+  "attributes": [ { "name": "option", "return": "(Request or ResultOptional)" } ],
+  "operations": [
+    { "name": "testUnion",  "args": [ "(Request or ResultOptional)" ], "return": null },
+    { "name": "getOption",  "args": [], "return": "(Request or USVString)" },
+    { "name": "testMaybe",  "args": [ "optional (Request or USVString)?" ], "return": null },
+    { "name": "testMany",   "args": [ "array<(Request or Event)>" ], "return": null },
+  ],
+}
+```
+
+**2) 在 `unions` 段声明命名联合类型（与 `dictionaries` 并列，对应 idl 的 union typedef）**
+
+```json5
+{
+  "unions": [
+    // 等价于 idl: typedef (Request or USVString) HeadersInit;
+    { "name": "HeadersInit", "members": [ "Request", "USVString" ] },
+    // 也可以直接写整条 union 类型文本
+    { "name": "TestInit", "type": "(ResultOptional or ParamsOptional)" },
+    // 可空联合(等价于 (Request or USVString)?)
+    { "name": "MaybeHeaders", "members": [ "Request", "USVString" ], "nullable": true },
+  ],
+  "dictionaries": [
+    { "name": "HeaderBag", "fields": [
+      { "name": "headers", "type": "HeadersInit" },   // 直接用声明的别名
+    ]},
+  ],
+  "operations": [
+    { "name": "testUnionType", "args": [ "TestInit" ], "return": "HeadersInit" },
+  ],
+}
+```
+
+- `unions` 条目生成与匿名写法**同一个** union 类/文件，并在头文件里加
+  `using {name} = V8Union{A}Or{B};`；声明过的别名会写进
+  `interface_name_map.json`（以别名为键，不带 `anonymous`），因此其它文件/位置
+  可以直接把 `HeadersInit` 当类型名用（与 idl 的 union typedef 行为一致）；
+- 同一条 union 既有声明又被内联使用时只生成一份文件，别名一并写入；
+- `members` 至少两个成员；不是联合类型的条目（成员不足、`"type"` 不是
+  `"(A or B)"`）会被忽略；`"nullable": true` 等价于类型文本后加 `?`。
+
+每个 union 类型生成**与 dictionary 同样布局的两个文件**（类名/文件名只由成员
+类型推导，与 idl 工具链同一套命名）：
+
+| 生成物 | 内容 |
+|---|---|
+| `v8_union_request_usvstring.h` | `class V8UnionRequestOrUSVString final : public embd::UnionBase` + `ContentType` 枚举 + 成员访问器（`Is{A}()` / `GetAs{A}()` / `Set(...)`）+（声明过时）`using HeadersInit = V8UnionRequestOrUSVString;` |
+| `v8_union_request_usvstring.cpp` | `Create()`（Web IDL 联合类型转换算法）、`Check()`、构造函数/`Set`、`ToV8()`、`Trace()`、`Clear()` |
+
+- **成员类型**：接口（`V8X::HasInstance`）、字典（`IsObject()`）、回调
+  （`function<T>` → `IsFunction()`）、字符串（`string`/`DOMString`/...）、
+  数值/布尔、`any`/`object`/`undefined`、`array<T>`（`std::vector<T>`）、
+  `promise<T>`（按对象处理）、可空（`?` → `kNull` 成员）。嵌套联合展开
+  （`((A or B) or C)` → `(A or B or C)`）、重复成员去重。
+- **转换算法**：与 idl 工具链一致，按
+  `https://webidl.spec.whatwg.org/#es-union` 的分支顺序派发（`undefined` →
+  `null` → 接口 → 回调 → 数组 → 字典/对象 → 布尔 → 数值 → 字符串/`any`
+  兜底）；没有兜底成员时抛 `TypeError`（`ThrowTypeErrorNotOfType`）。
+- **在绑定里使用**（无需改 embedder：`V8Union...` 只依赖 `embd::UnionBase`
+  这一个 concept）：参数检查 `embd::ArgItem<V8UnionX>`（或别名
+  `embd::ArgItem<HeadersInit>`）、可空参数 `embd::NullableArgItem<...>`、参数转换
+  `embd::V8GetArgValue<...>`、返回值 `embd::V8SetReturnValue(info, ptr)`、
+  字典字段 `cppgc::Member<...>`（别名不能前置声明，头文件直接包含 union 头）；
+  依赖头经 `interface_name_map.json` 解析。
+- **跨工具链一致性**：`code_template.py` 的 `UNION_HEADER` / `UNION_CPP` 与
+  `idl_gen_cpp/code_template.py` **逐字一致**，同一 union 在两条工具链里生成的
+  `.h/.cpp` 完全相同（含声明/typedef 产生的 `using` 别名）——
+  `gen_cpp_binding_union_test.py` 的 `CrossToolchainUnionTest` 用真实生成器
+  逐字节比对，`UnionTemplatesSyncTest` 保证模板不漂移。
+- **已知差异**：idl 的 `sequence<T>` 与 json 的 `array<T>` 是同一语义的不同写法；
+  未在 `interface_name_map.json` 里的 typeref（如手写回调 `OnCallback`）在 json
+  侧只包含 `{name_lower}.h`，而 idl 侧按接口处理会额外包含 `v8_{name_lower}.h`。
+
+```bash
+python -m unittest gen_cpp_binding_union_test -v
+```
 
 ## JSON 结构说明
 
@@ -127,15 +217,23 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src
     "ScriptState": true,      // [可选] C++ Create() 需传入 embd::ScriptState* 参数
   },
 
-  // ── 数据结构体（每个 struct 会额外生成独立的 {struct_lower}.h/.cpp） ──
-  "structs": [
+  // ── 字典（dictionary；每个条目生成独立的 v8_{dictionary_lower}.h/.cpp，类名 V8{Name}） ──
+  "dictionaries": [
     {
-      "name": "HttpResponse",
+      "name": "HttpResponse",     // -> v8_http_response.h/.cpp + class V8HttpResponse
       "fields": [
         { "name": "status_code",  "type": "int32",  "default_value": "" },
         { "name": "body",         "type": "string", "default_value": "" },
       ]
     }
+  ],
+
+  // ── 联合类型声明（每个 union 会生成 v8_union_{成员}.h/.cpp + using 别名） ──
+  //    等价于 webidl/idl 的 typedef (A or B) Name; 详见"联合类型"一节。
+  "unions": [
+    { "name": "HeadersInit", "members": [ "Request", "USVString" ] },
+    { "name": "TestInit",    "type": "(ResultOptional or ParamsOptional)" },
+    { "name": "MaybeValue",  "members": [ "Request", "USVString" ], "nullable": true },
   ],
 
   // ── 常量 ──
@@ -258,6 +356,9 @@ JSON 定义文件使用 json5 语法（支持注释与尾部逗号），以 `src
 5. 复合类型 `function<T>` / `array<T>` / `promise<T>` 同样可加 optional 前缀，如 `"optional function<OnCallback>"`
 6. 可空类型以 `?` 后缀标识（同 webidl/idl），可加在基类型/自定义类型/复合类型之后，
    如 `"string?"`、`"Node?"`、`"optional Foo?"`、`"array<Foo>?"`（见"可空类型"一节）
+7. 联合类型写作 `"(A or B)"`（同 webidl/idl 的 union，可嵌套、可加 `?`），
+   如 `"(Request or ResultOptional)"`、`"optional (Request or USVString)?"`
+   （见"联合类型"一节）
 
 ## 工具用法
 
@@ -283,7 +384,9 @@ python gen_cpp_binding.py --input src/interface/dao.json --root-dir src/interfac
 python gen_cpp_binding.py --input src/interface/event.json --root-dir src/interface --output-dir build/gen/v8_bindings
 ```
 
-生成文件：`v8_{name_lower}.h`、`v8_{name_lower}.cpp`，以及每个 struct 对应的 `{struct_lower}.h/.cpp`。
+生成文件：`v8_{name_lower}.h`、`v8_{name_lower}.cpp`，每个 dictionary 对应的
+`{dictionary_lower}.h/.cpp`，以及定义里出现的联合类型对应的
+`v8_union_{members}.h/.cpp`（见"联合类型"一节）。
 
 ### 2. 生成 C++ 接口类骨架
 
@@ -313,29 +416,34 @@ python format_json.py [<file_or_dir> ...] [--dry-run] [--verbose]
 |---|---|
 | `__exposed_constructs__` | 暴露关系 `{目标接口名: [[接口名, class_name], ...]}` |
 | `__files__` | 参与收集的 `.json` 文件快照 `{相对路径: mtime}` |
+| `__generator_version__` | 名字映射的生成器版本（结构变化时递增，旧缓存自动重建） |
 
-各 `v8_interface` 映射项除 `type/file_name/class_name/iface_name/structs` 外还带
+各 `v8_interface` 映射项除 `type/file_name/class_name/iface_name/dictionaries` 外还带
 `parent`（父接口名，继承关系来源）以及自动分配的 `tag` / `max_subclass_tag`
 （见"tag 自动分配"一节），供单文件生成时直接使用。
 
-缓存失效检测基于**文件快照对比**：新增 / 修改 / **删除** 任一 `.json` 文件都会改变快照，
-触发缓存重建（纯 mtime 比较无法发现被删除的文件）。旧格式缓存（无保留键，或
-`v8_interface` 项缺少 `parent`/`tag`/`max_subclass_tag`）自动重建。
+`v8_dictionary`（字典）与 `v8_union`（联合类型）映射项的 `file_name` 就是生成文件名
+（两者都已带 `v8_` 前缀）：字典 `ResultOptional` → `v8_result_optional`（类名
+`V8ResultOptional`），联合类型是完整的 `v8_union_{成员名}`。
+联合类型以**类名**为键并带 `"anonymous": true` 标记（json 侧没有 typedef 别名）。
+
+缓存失效检测基于**文件快照对比**（新增 / 修改 / **删除** 任一 `.json` 文件都会改变
+快照，触发缓存重建）**＋生成器版本**（`.json` 未变而生成器升级后缓存不会停留在旧结构，
+例如缺联合类型条目）。旧格式缓存（无保留键、版本不符，或 `v8_interface` 项缺少
+`parent`/`tag`/`max_subclass_tag`）自动重建。
 
 ## xmake 集成
 
-`src/interface/xmake.lua` 中 `interface` 目标通过 `add_rules("json-gen-cpp")`
-（规则定义于 `src/tools/xmake.lua`）在 `on_config` 钩子自动生成 V8 桥接代码：
+`src/tools/xmake.lua` 的 `json.cxx` 规则在 `on_prepare_files` 阶段自动生成到
+`{target:autogendir()}/rules/v8/json`（该目录同时加入 `includedirs`）：
 
 - 先执行 `gen_cpp_binding.py --gen-info-file` 收集全部接口信息
-- 对每个 `.json` 增量生成：源文件缺失、**任一 .json 变更**（含跨文件的暴露关系，
-  通过 `interface_name_map.json` 的 mtime 判断）或生成脚本更新时重新生成
-- 生成的 `v8_*.cpp` 自动加入编译目标，`gen/.../rules/v8/json` 加入 include 路径
-- `on_clean` 时清空生成目录
-
-```bash
-xmake build interface
-```
+  （脚本或任一 `.json` 变更时重建；状态记录在 `{target:dependir()}/json/build_script.dat`）；
+- 对每个 `.json` 增量生成：该文件 mtime 变化**或生成脚本更新**时重新生成；
+- 生成的源文件按 `interface_name_map.json` 的 `type` 加入编译目标：
+  `v8_interface` → `v8_{file_name}.h/.cpp`、`v8_dictionary` → `{file_name}.h/.cpp`、
+  `v8_union` → `{file_name}.h/.cpp`（按路径去重）；
+- `on_clean` 时清空生成目录。
 
 > 增量检测说明：修改任意一个 .json（如 `event.json` 的 `LegacyNoInterfaceObject`）
 > 会导致 `interface_name_map.json` 重建（mtime 变新），因此暴露关系受影响的其他

@@ -153,6 +153,35 @@ void V8SetReturnValue(const CallbackInfo& info, const ScriptPromise<T>& value) {
   info.GetReturnValue().Set(value.V8Promise());
 }
 
+// 生成的 IDL 联合类型(embd::UnionBase 子类, 见 idl_gen_cpp 的 v8_union_*):
+// 返回时用联合自身的 ToV8() 取当前成员值; 空指针(null 态)返回 JS null。
+template <typename CallbackInfo, typename T>
+  requires(std::derived_from<T, embd::UnionBase>)
+void V8SetReturnValue(const CallbackInfo& info, const T* value) {
+  if (!value) [[unlikely]] {
+    info.GetReturnValue().SetNull();
+    return;
+  }
+  ScriptState* script_state{
+      ScriptState::ForRelevantRealm(info.GetIsolate(), info.This())};
+  info.GetReturnValue().Set(value->ToV8(script_state));
+}
+// 联合类型参数: 检查阶段(ArgItem<T>::Check -> T::Check)已保证值能转换;
+// 可空联合参数('HeadersInit?')的 JS null/undefined 转成 nullptr。
+template <typename T>
+  requires(std::derived_from<T, embd::UnionBase>)
+T* V8GetArgValue(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+  if (value->IsNullOrUndefined()) {
+    return nullptr;
+  }
+  return T::Create(isolate, value);
+}
+template <typename T, typename CallbackInfo>
+  requires(std::derived_from<T, embd::UnionBase>)
+T* V8GetArgValue(const CallbackInfo& info, const v8::Local<v8::Value>& value) {
+  return V8GetArgValue<T>(info.GetIsolate(), value);
+}
+
 // embd::ScriptValue
 template <typename CallbackInfo, typename T>
   requires(std::is_same_v<T, embd::ScriptValue>)

@@ -13,6 +13,7 @@
 #include "embedder/js_type.h"
 #include "embedder/script_value.h"
 #include "embedder/script_wrappable.h"
+#include "embedder/union_base.h"
 #include "embedder/v8_per_isolate_data.h"
 #include "embedder/v8_throw_exception.h"
 
@@ -25,6 +26,14 @@ template <typename T>
 concept ObjectValueType = std::derived_from<T, embd::ScriptWrappable> ||
                           std::derived_from<T, embd::CallbackFunctionBase> ||
                           std::derived_from<T, embd::DictionaryBase>;
+
+// IDL 联合类型(生成代码里的 V8Union{A}Or{B}, 都派生自 embd::UnionBase)自带
+// Web IDL 联合类型转换算法的谓词: 生成类提供静态 Check()。声明为 concept 以便
+// 与下面的对象类型重载区分(union 既不派生自 ScriptWrappable 也不派生自
+// DictionaryBase / CallbackFunctionBase)。
+template <typename T>
+concept UnionValueType = std::derived_from<T, embd::UnionBase>;
+
 template <ObjectValueType T>
 struct ArgItem<T> {
   static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
@@ -49,6 +58,18 @@ struct ArgItem<T> {
     } else if constexpr (std::derived_from<T, embd::DictionaryBase>) {
       return std::format("Arg{} must be an object.", i);
     }
+  }
+};
+
+// 联合类型参数: 由生成的 union 类按 Web IDL 联合类型转换算法判定
+// (Check() 与 Create() 使用同一套谓词, 检查通过后 V8GetArgValue 必然能转换)。
+template <UnionValueType T>
+struct ArgItem<T> {
+  static bool Check(v8::Isolate* isolate, const v8::Local<v8::Value>& value) {
+    return !value.IsEmpty() && T::Check(isolate, value);
+  }
+  static embd::String Error(size_t i) {
+    return std::format("Arg{} must be of type {}.", i, T::UnionNameInIDL());
   }
 };
 
@@ -464,9 +485,7 @@ struct NullableArgItem {
     }
     return value->IsNullOrUndefined() || ArgItem<T>::Check(isolate, value);
   }
-  static embd::String Error(size_t i) {
-    return ArgItem<T>::Error(i);
-  }
+  static embd::String Error(size_t i) { return ArgItem<T>::Error(i); }
 };
 
 template <typename Item>

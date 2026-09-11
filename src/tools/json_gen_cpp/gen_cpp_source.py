@@ -23,7 +23,7 @@ class InterfaceDef:
         self.max_subclass_tag = self.iface.get("max_subclass_tag", 0)
         self.flags = self.iface.get("flags", [])
 
-        self.structs = data.get("structs", [])
+        self.dictionaries = data.get("dictionaries", [])
         self.constructor = data.get("constructor", {})
         self.handlers = data.get("handlers", [])
         self.constants = data.get("constants", [])
@@ -35,8 +35,8 @@ class InterfaceDef:
         dependencies = []
         if self.parent:
             dependencies.append(self.parent)
-        for struct in self.structs:
-            for item in struct.get("fields", []):
+        for dictionary in self.dictionaries:
+            for item in dictionary.get("fields", []):
                 arg = get_absolute_idl_type(item.get("type", ""))
                 if not is_base_idl_type(arg):
                     dependencies.append(arg)
@@ -115,6 +115,13 @@ def generate_cpp_header(defn: InterfaceDef) -> str:
         deps_headers.append(f"#include \"embedder/script_wrappable.h\"")
     for dep in defn.dependencies:
         if dep == parent_class_name:
+            continue
+        # 字典/联合类型生成物(以及 unions 段声明的别名)不能前置声明:
+        # 直接包含生成的头文件(v8_result_optional.h 等)。
+        dep_info = g_name_map.get(dep, {}) if isinstance(g_name_map, dict) else {}
+        if dep_info.get("type") in ("v8_dictionary", "v8_union"):
+            deps_headers.append(
+                f"#include \"{get_name_lowercase(dep, dep)}.h\"")
             continue
         declaration_class.append(f"class {dep};")
 

@@ -10,10 +10,6 @@ rule("base.config")
 
         if is_mode("debug") then 
             target:add("defines", "DEBUG")
-            target:add("rules",
-                "plugin.compile_commands.autoupdate",
-                { outputdir = ".vscode" }
-            )
         else
             target:add("defines", "NDEBUG")
         end
