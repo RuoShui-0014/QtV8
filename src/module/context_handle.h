@@ -17,7 +17,7 @@ class IsolateHandle;
 
 class ContextHandle : public base::ThreadSafeRefCounter<ContextHandle> {
  public:
-  explicit ContextHandle(const base::RefCounter<IsolateHandle>& isolate_handle);
+  explicit ContextHandle(IsolateHandle* isolate_handle);
   ~ContextHandle();
 
   [[nodiscard]] v8::Isolate* GetIsolate() const;
@@ -30,7 +30,10 @@ class ContextHandle : public base::ThreadSafeRefCounter<ContextHandle> {
 
  private:
   v8::Isolate* isolate_{nullptr};
-  base::RefCounter<IsolateHandle> isolate_handle_;
+  // 指向拥有者 IsolateHandle 的非拥有指针：ContextHandle 由 IsolateHandle 持有，
+  // 若这里再放一个 RefCounter<IsolateHandle> 会形成强引用环，导致
+  // IsolateHandle（以及 v8::Isolate）永远不会被释放。
+  IsolateHandle* isolate_handle_{nullptr};
   cppgc::Persistent<embd::ScriptState> script_state_;
   embd::ScopeHandle<v8::Context> default_context_;
   // cppgc::Persistent<embd::V8PerContextData> v8_per_context_data_;

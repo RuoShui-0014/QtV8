@@ -50,6 +50,13 @@ void RunManager::End() {
   }
   v8::debug::SetConsoleDelegate(isolate_, nullptr);
   console_delegate_.reset();
+  {
+    // 先让 isolate_ 变为 null（TerminateExecution 会加同一把锁），
+    // 再销毁 isolate，避免另一线程在 Dispose 之后再访问它。
+    std::lock_guard<std::mutex> lock{isolate_mutex_};
+    isolate_ = nullptr;
+  }
+  // 销毁 IsolateHandle，真正执行 v8::Isolate::Dispose()。
   isolate_handle_.reset();
 
   run_loop_.Reset();
@@ -58,12 +65,16 @@ void RunManager::End() {
 void RunManager::RunLoop() {
   Init();
 
-  v8::Locker locker{isolate_};
-  v8::HandleScope handle_scope{isolate_};
-  v8::Context::Scope context_scope{
-      isolate_handle_->GetContextHandle()->GetContext()};
+  {
+    // Locker / HandleScope / Context::Scope 必须在 End() 销毁 isolate 之前
+    // 离开作用域，否则它们的析构会访问已经释放的 isolate。
+    v8::Locker locker{isolate_};
+    v8::HandleScope handle_scope{isolate_};
+    v8::Context::Scope context_scope{
+        isolate_handle_->GetContextHandle()->GetContext()};
 
-  run_loop_->Run();
+    run_loop_->Run();
+  }
 
   End();
 }
@@ -120,7 +131,10 @@ bool RunManager::IsDebuging() {
 }
 
 void RunManager::TerminateExecution() {
-  isolate_->TerminateExecution();
+  std::lock_guard<std::mutex> lock{isolate_mutex_};
+  if (isolate_) {
+    isolate_->TerminateExecution();
+  }
 }
 
 base::RefCounter<IsolateHandle> RunManager::GetHandle() const {

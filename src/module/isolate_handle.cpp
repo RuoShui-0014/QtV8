@@ -27,7 +27,9 @@ IsolateHandle::IsolateHandle(RunManager* run_manager) {
       v8::ArrayBuffer::Allocator::NewDefaultAllocator());
   create_params_ = std::make_unique<v8::Isolate::CreateParams>();
   create_params_->array_buffer_allocator = array_buffer_.get();
-  create_params_->cpp_heap = cpp_heap_.get();
+  // v8::Isolate::CreateParams::cpp_heap 的所有权会转移给 V8（V8 在 isolate
+  // 销毁时释放它），因此这里必须 release()，否则会和 cpp_heap_ 重复释放。
+  create_params_->cpp_heap = cpp_heap_.release();
   // V8 14.x removed embedder_wrapper_type_index/embedder_wrapper_object_index
   // create_params_->embedder_wrapper_type_index = 0;
   // create_params_->embedder_wrapper_object_index = 1;
@@ -53,6 +55,8 @@ IsolateHandle::IsolateHandle(RunManager* run_manager) {
 }
 
 IsolateHandle::~IsolateHandle() {
+  // 先释放 context（其 persistent handle 需要 isolate），再退出 isolate scope，
+  // 最后才 Dispose isolate；否则 Isolate::Dispose() 会因 IsInUse() 失败而跳过。
   default_context_handle_.reset();
   isolate_scope_.reset();
   per_isolate_data_.reset();

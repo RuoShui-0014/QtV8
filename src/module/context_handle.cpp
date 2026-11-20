@@ -9,8 +9,7 @@
 
 namespace qtv8 {
 
-ContextHandle::ContextHandle(
-    const base::RefCounter<IsolateHandle>& isolate_handle)
+ContextHandle::ContextHandle(IsolateHandle* isolate_handle)
     : isolate_{isolate_handle->GetIsolate()}, isolate_handle_{isolate_handle} {}
 
 ContextHandle::~ContextHandle() = default;

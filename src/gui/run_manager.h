@@ -4,6 +4,7 @@
 
 #include <QEventLoop>
 #include <atomic>
+#include <mutex>
 
 #include "base/raw_ptr.h"
 #include "base/ref_counter.h"
@@ -23,6 +24,10 @@ class RunManager {
   base::RawPtr<QtV8GUI> gui_;
   base::RefCounter<uv::RunLoop> run_loop_;
   v8::Isolate* isolate_{};
+  // 保护 isolate_ 的置空与 TerminateExecution() 的跨线程调用：
+  // RunLoop 线程在 End() 里销毁 isolate，GUI 线程的 ~QtV8Thread() 仍可能
+  // 调用 TerminateExecution()，必须避免访问已销毁的 isolate。
+  std::mutex isolate_mutex_;
   base::RefCounter<IsolateHandle> isolate_handle_;
   std::unique_ptr<QtConsoleDelegate> console_delegate_;
   mutable std::mutex agent_mutex_;
