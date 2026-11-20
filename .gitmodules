@@ -1,0 +1,3 @@
+[submodule "src/v8_embedded"]
+	path = src/v8_embedded
+	url = https://github.com/ruoshui0014/v8_embedded.git

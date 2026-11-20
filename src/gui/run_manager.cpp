@@ -8,9 +8,6 @@
 #include <atomic>
 
 #include "base/ref_counter.h"
-#include "embedder/inspector_agent.h"
-#include "embedder/v8_binding.h"
-#include "embedder/v8_get_set_value.h"
 #include "gui/QtV8GUI.h"
 #include "gui/qt_console_delegate.h"
 #include "interface/dao.h"
@@ -20,6 +17,8 @@
 #include "run_loop/run_loop.h"
 #include "run_loop/task_runner.h"
 #include "spdlog/spdlog.h"
+#include "v8_embedded/inspector_agent.h"
+#include "v8_embedded/v8_binding.h"
 
 namespace qtv8 {
 
@@ -37,7 +36,7 @@ void RunManager::Init() {
   isolate_ = isolate_handle_->GetIsolate();
 
   const v8::Local object_template{
-      Dao::GetStaticWrapperTypeInfo()->GetV8InstanceTemplate(isolate_)};
+      Dao::GetStaticWrapperTypeInfoV2()->GetV8InstanceTemplate(isolate_)};
   isolate_handle_->SetDefaultContext(object_template);
 
   console_delegate_ = std::make_unique<QtConsoleDelegate>(this);

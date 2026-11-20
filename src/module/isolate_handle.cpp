@@ -1,14 +1,14 @@
 #include "module/isolate_handle.h"
 
-#include "embedder/thread_state.h"
-#include "embedder/v8_foreground_task_runner.h"
-#include "embedder/v8_initialize.h"
-#include "embedder/v8_per_isolate_data.h"
 #include "gui/run_manager.h"
 #include "module/context_handle.h"
 #include "module/initializer.h"
 #include "run_loop/task_runner.h"
 #include "v8-cppgc.h"
+#include "v8_embedded/thread_state.h"
+#include "v8_embedded/v8_foreground_task_runner.h"
+#include "v8_embedded/v8_initialize.h"
+#include "v8_embedded/v8_per_isolate_data.h"
 
 namespace qtv8 {
 
@@ -29,8 +29,8 @@ IsolateHandle::IsolateHandle(RunManager* run_manager) {
   create_params_->array_buffer_allocator = array_buffer_.get();
   create_params_->cpp_heap = cpp_heap_.get();
   // V8 14.x removed embedder_wrapper_type_index/embedder_wrapper_object_index
-  create_params_->embedder_wrapper_type_index = 0;
-  create_params_->embedder_wrapper_object_index = 1;
+  // create_params_->embedder_wrapper_type_index = 0;
+  // create_params_->embedder_wrapper_object_index = 1;
 
   isolate_ = v8::Isolate::Allocate();
   auto uv_task_runner_ =

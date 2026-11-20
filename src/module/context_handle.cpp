@@ -2,10 +2,10 @@
 
 #include <src/debug/debug-interface.h>
 
-#include "embedder/script_wrappable.h"
-#include "embedder/v8_binding.h"
 #include "interface/dao.h"
 #include "module/isolate_handle.h"
+#include "v8_embedded/script_wrappable.h"
+#include "v8_embedded/v8_binding.h"
 
 namespace qtv8 {
 
@@ -55,7 +55,7 @@ void ContextHandle::SetContext(
     const v8::Local<v8::ObjectTemplate> global_template) {
   v8::Local context{v8::Context::New(isolate_, nullptr, global_template, {})};
   v8::Context::Scope context_scope{context};
-  script_state_ = embd::ScriptState::Create(context);
+  script_state_ = embd::ScriptState::Create(isolate_, context);
   default_context_ = embd::ScopeHandle{isolate_, context};
   Dao* window{embd::MakeThreadCppgcObject<Dao>()};
   window->AssociateWithWrapper(isolate_, context->Global());

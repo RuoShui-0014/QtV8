@@ -1,12 +1,7 @@
-add_requires(
-    "simdutf"
-)
-
 target("interface", function ()
     set_kind("static")
     
-    includes(path.join(os.projectdir(), "src/tools/xmake.lua"))
-    -- add_rules("json.cxx")
+    includes(path.join(os.projectdir(), "src/v8_embedded/rules.lua"))
     add_rules(
         "webidl.cxx",
         {
@@ -24,17 +19,13 @@ target("interface", function ()
     add_headerfiles("**.h")
     add_files(
         "**.cpp",
-        -- "**.json",
         "**.webidl"
     )
 
     add_deps(
         "base",
-        "embedder",
-        { public = true }
-    )
-    add_packages(
-        "simdutf",
+        "network",
+        "v8_embedded",
         { public = true }
     )
 end)

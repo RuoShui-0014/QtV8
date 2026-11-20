@@ -1,6 +1,6 @@
 #include "interface/driver_loader.h"
 
-#include "embedder/script_wrappable.h"
+#include "v8_embedded/script_wrappable.h"
 
 namespace qtv8 {
 

@@ -6,7 +6,7 @@
 #include <QDateTime>
 #include <QThreadPool>
 
-#include "embedder/v8_per_isolate_data.h"
+#include "v8_embedded/v8_per_isolate_data.h"
 
 namespace qtv8 {
 

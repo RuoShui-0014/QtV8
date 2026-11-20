@@ -4,8 +4,8 @@
 #include <v8.h>
 
 #include "base/ref_counter.h"
-#include "embedder/scope_handle.h"
-#include "embedder/script_state.h"
+#include "v8_embedded/scope_handle.h"
+#include "v8_embedded/script_state.h"
 
 namespace embedder {
 class V8PerContextData;

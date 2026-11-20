@@ -1,7 +1,7 @@
 #pragma once
 
 #include "cppgc/member.h"
-#include "embedder/callback_function_base.h"
+#include "v8_embedded/callback_function_base.h"
 
 namespace qtv8 {
 

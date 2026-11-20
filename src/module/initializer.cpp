@@ -15,8 +15,10 @@ V8Initializer& V8Initializer::GetInstance() {
 V8Initializer::V8Initializer() {
   platform_ = std::make_unique<QtV8Platform>();
   v8::V8::InitializePlatform(platform_.get());
+  // V8 14 起 v8::V8::Initialize() 内部会在 cppgc 未初始化时调用
+  // cppgc::InitializeProcess()，这里不能再显式初始化，否则会触发
+  // `Check failed: !internal::g_page_allocator.`。
   v8::V8::Initialize();
-  cppgc::InitializeProcess(platform_->GetPageAllocator());
   inited_ = true;
 }
 
@@ -32,8 +34,8 @@ void V8Initializer::Init() {
   platform_ = v8::platform::NewDefaultPlatform(
       2, v8::platform::IdleTaskSupport::kEnabled);
   v8::V8::InitializePlatform(platform_.get());
+  // 同上：cppgc 的进程级初始化已由 v8::V8::Initialize() 完成。
   v8::V8::Initialize();
-  cppgc::InitializeProcess(platform_->GetPageAllocator());
 
   inited_ = true;
 }

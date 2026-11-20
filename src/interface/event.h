@@ -1,7 +1,7 @@
 #pragma once
 
-#include "embedder/script_wrappable.h"
-#include "embedder/wrapper_type_info.h"
+#include "v8_embedded/script_wrappable.h"
+#include "v8_embedded/wrapper_type_info.h"
 
 namespace qtv8 {
 

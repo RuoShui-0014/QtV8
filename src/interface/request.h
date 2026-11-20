@@ -2,13 +2,11 @@
 
 #include <memory>
 
-#include "base/ref_counter.h"
-#include "embedder/emb_string.h"
-#include "embedder/script_wrappable.h"
-#include "embedder/wrapper_type_info.h"
 #include "interface/request_callback.h"
 #include "network/http_client_async.h"
-#include "run_loop/task_runner.h"
+#include "v8_embedded/embd_string.h"
+#include "v8_embedded/script_wrappable.h"
+#include "v8_embedded/wrapper_type_info.h"
 
 namespace qtv8 {
 

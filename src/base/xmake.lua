@@ -1,6 +1,5 @@
 add_requires(
-    "abseil",
-    "simdutf"
+    "abseil"
 )
 add_requires("spdlog", { configs = { header_only = true, noexcept = true } })
 
@@ -13,9 +12,6 @@ target("base", function ()
         { public = true }
     )
     add_headerfiles("**.h", { public = true })
-    add_files(
-        "logger.cpp"
-    )
 
     if is_host("windows") then 
         add_defines(
@@ -36,8 +32,6 @@ target("base", function ()
     
     add_packages(
         "abseil",
-        "boost",
-        "simdutf",
         "spdlog",
         { public = true }
     )

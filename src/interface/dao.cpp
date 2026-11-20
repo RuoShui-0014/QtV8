@@ -2,10 +2,11 @@
 
 #include <simdutf.h>
 
-#include "embedder/persistent.h"
-#include "embedder/v8_per_isolate_data.h"
 #include "interface/timer_callback.h"
 #include "spdlog/spdlog.h"
+#include "v8_embedded/persistent.h"
+#include "v8_embedded/v8_per_isolate_data.h"
+
 
 namespace qtv8 {
 

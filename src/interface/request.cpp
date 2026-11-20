@@ -4,13 +4,13 @@
 
 #include <vector>
 
-#include "embedder/persistent.h"
-#include "embedder/script_wrappable.h"
-#include "embedder/v8_binding.h"
-#include "embedder/v8_per_isolate_data.h"
-#include "embedder/v8_traits.h"
 #include "run_loop/task_runner.h"
 #include "v8-primitive.h"
+#include "v8_embedded/persistent.h"
+#include "v8_embedded/script_wrappable.h"
+#include "v8_embedded/to_v8_traits.h"
+#include "v8_embedded/v8_binding.h"
+#include "v8_embedded/v8_per_isolate_data.h"
 #include "v8_http_response.h"
 
 namespace qtv8 {

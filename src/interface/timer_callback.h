@@ -1,7 +1,7 @@
 #pragma once
 
-#include "embedder/callback_function_base.h"
-#include "embedder/script_value.h"
+#include "v8_embedded/callback_function_base.h"
+#include "v8_embedded/script_value.h"
 
 namespace qtv8 {
 

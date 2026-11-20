@@ -2,11 +2,11 @@
 
 #include <cppgc/persistent.h>
 
-#include "embedder/emb_string.h"
-#include "embedder/exception_state.h"
-#include "embedder/script_value.h"
-#include "embedder/script_wrappable.h"
-#include "embedder/wrapper_type_info.h"
+#include "v8_embedded/embd_string.h"
+#include "v8_embedded/exception_state.h"
+#include "v8_embedded/script_value.h"
+#include "v8_embedded/script_wrappable.h"
+#include "v8_embedded/wrapper_type_info.h"
 
 namespace qtv8 {
 

@@ -1,10 +1,11 @@
 target("QtV8", function () 
     set_kind("binary")
     add_rules("qt.widgetapp_static")
-    set_values("windows.subsystem", "console")
-    -- if is_mode("release") then 
-    --     set_policy("windows.manifest.uac", "admin")
-    -- end 
+    if is_mode("debug") then 
+        set_values("windows.subsystem", "console")
+    else
+        set_policy("windows.manifest.uac", "admin")
+    end 
 
     add_defines(
         "_ITERATOR_DEBUG_LEVEL=0"
@@ -43,10 +44,8 @@ target("QtV8", function ()
 
     add_deps(
         "base",
-        "embedder",
+        "v8_embedded",
         "interface",
         "run_loop"
     )
 end)
-
-set_default("QtV8")

@@ -9,12 +9,12 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <winsock2.h>
 #include <windows.h>
+#include <winsock2.h>
 
-#include "embedder/emb_string.h"
-#include "embedder/script_wrappable.h"
-#include "embedder/wrapper_type_info.h"
+#include "v8_embedded/embd_string.h"
+#include "v8_embedded/script_wrappable.h"
+#include "v8_embedded/wrapper_type_info.h"
 
 namespace qtv8 {
 
