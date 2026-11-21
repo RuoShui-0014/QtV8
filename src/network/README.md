@@ -325,6 +325,11 @@ request.browser_profile = "my_chrome";
 按伪头顺序提交请求，并把 nghttp2 的回调转成 `StreamCallbacks`。
 `response.h2_fingerprint` 会带上期望的 Akamai 指纹，便于日志比对。
 
+1xx 临时响应（100 Continue / 103 Early Hints）不会作为最终响应交付：HTTP/1.1
+解析器内部跳过，HTTP/2 在收到最终 HEADERS 前不设置 `headers_delivered`；
+101 Switching Protocols 例外，按最终响应返回。若流结束时仍未收到最终响应头，
+会返回错误而不是伪造一个 `status=0` 的成功响应。
+
 ## 9. 已知限制
 
 * HTTP/2 每个来源最多一条连接（多路复用）；没有实现 0-RTT、服务端推送

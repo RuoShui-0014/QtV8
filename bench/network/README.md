@@ -110,7 +110,6 @@ build\windows\x64\release\fingerprint_test.exe --h2=https://127.0.0.1:8443/
 ```
 
 抓真实浏览器（本机 Edge/Chrome，headless）：
-
 ```powershell
 node capture_tls.js edge_hello.bin        # 输出 PORT，然后让浏览器访问该端口
 node capture_h2.js edge_h2.bin cert.pfx   # 需要自签 PFX（见 TLS 会话恢复一节）
@@ -133,6 +132,22 @@ node capture_http1.js edge_http1.json     # 普通 HTTP 请求头顺序
 > SNI（本客户端同样如此），JA4 扩展计数会少一个，属正常行为。
 
 
+
+### 1xx Early Hints 回归
+
+本地服务端先发 `103 Early Hints`、50ms 后再发 `200`：
+
+```powershell
+node h1_hints_server.js   # 输出 PORT
+build\windows\x64\release\fingerprint_test.exe --http1=http://127.0.0.1:<port>/
+node h2_hints_server.js   # 需要 cert.pfx
+build\windows\x64\release\fingerprint_test.exe --h2=https://127.0.0.1:<port>/
+```
+
+预期两者都是 `status=200`；HTTP/2 流在只有 1xx、没有最终响应头时会返回
+「HTTP/2 响应缺少最终响应头」错误。
+
+### TLS 会话恢复（`--no-reuse --tls-session`）
 
 本地 HTTPS 服务端（`tls_server.js`，Node + 自签 PFX，TLS 1.2，200 请求、每请求
 新建连接）：

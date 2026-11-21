@@ -13,8 +13,8 @@
 #include <fstream>
 #include <mutex>
 #include <string>
-#include <unordered_map>
-#include <utility>
+
+#include "base/hash_map.h"
 
 namespace net {
 namespace {
@@ -162,8 +162,8 @@ bool IsIpLiteral(const std::string& host) {
 // SSL_new() 会自行持有一份引用；缓存里的引用与进程同寿命。
 // ---------------------------------------------------------------------------
 std::mutex g_context_mutex;
-std::unordered_map<std::string, SSL_CTX*>* ContextCache() {
-  static auto* cache = new std::unordered_map<std::string, SSL_CTX*>();
+base::FlatHashMap<std::string, SSL_CTX*>* ContextCache() {
+  static auto* cache = new base::FlatHashMap<std::string, SSL_CTX*>();
   return cache;
 }
 
@@ -259,7 +259,8 @@ SSL_CTX* CreateContext(const TlsEngineOptions& options, std::string* error) {
   return ctx;
 }
 
-SSL_CTX* AcquireContext(const TlsEngineOptions& options, std::string* error) {  const bool cacheable =
+SSL_CTX* AcquireContext(const TlsEngineOptions& options, std::string* error) {
+  const bool cacheable =
       !(options.enable_keylog && !options.keylog_file.empty());
   const std::string key = ContextKey(options);
   if (cacheable) {
@@ -292,9 +293,9 @@ namespace {
 
 std::mutex g_session_mutex;
 
-std::unordered_map<std::string, SSL_SESSION*>* SessionCache() {
+base::FlatHashMap<std::string, SSL_SESSION*>* SessionCache() {
   // 与进程同寿命；每个条目持有一份 SSL_SESSION 引用。
-  static auto* cache = new std::unordered_map<std::string, SSL_SESSION*>();
+  static auto* cache = new base::FlatHashMap<std::string, SSL_SESSION*>();
   return cache;
 }
 

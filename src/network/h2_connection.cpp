@@ -6,9 +6,10 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
+
+#include "base/hash_map.h"
 
 namespace net {
 namespace {
@@ -40,7 +41,7 @@ struct H2Connection::Impl {
   WriteCallback write;
   H2Fingerprint fingerprint;
   nghttp2_session* session{nullptr};
-  std::unordered_map<int32_t, std::shared_ptr<StreamState>> streams;
+  base::FlatHashMap<int32_t, std::shared_ptr<StreamState>> streams;
   std::string error;
   bool started{false};
   bool closed{false};
@@ -145,9 +146,8 @@ struct H2Connection::Impl {
                       size_t valuelen,
                       uint8_t /*flags*/,
                       void* user_data) {
-    if (frame->hd.type != NGHTTP2_HEADERS ||
-        frame->headers.cat != NGHTTP2_HCAT_RESPONSE) {
-      return 0;  // 只处理响应头；trailer 忽略
+    if (frame->hd.type != NGHTTP2_HEADERS) {
+      return 0;  // 只处理响应头；trailer 由 headers_delivered 过滤
     }
     auto* impl = static_cast<Impl*>(user_data);
     StreamState* stream = impl->Find(frame->hd.stream_id);
@@ -171,8 +171,7 @@ struct H2Connection::Impl {
       impl->goaway = true;
       return 0;
     }
-    if (frame->hd.type != NGHTTP2_HEADERS ||
-        frame->headers.cat != NGHTTP2_HCAT_RESPONSE) {
+    if (frame->hd.type != NGHTTP2_HEADERS) {
       return 0;
     }
     StreamState* stream = impl->Find(frame->hd.stream_id);
@@ -192,6 +191,12 @@ struct H2Connection::Impl {
     }
     stream->pending_headers.clear();
     stream->header_bytes = 0;
+    // 1xx（100 Continue / 103 Early Hints）是临时响应，后面还会有一个最终
+    // HEADERS；不能把 stream 标记成已交付，也不能透传给上层。
+    if (info.status_code >= 100 && info.status_code < 200 &&
+        info.status_code != 101) {
+      return 0;
+    }
     stream->headers_delivered = true;
     stream->info = std::move(info);
     if (stream->callbacks.on_headers) {
@@ -237,6 +242,10 @@ struct H2Connection::Impl {
     auto complete = std::move(stream->callbacks.on_complete);
     stream->callbacks.on_complete = nullptr;
     if (!complete) {
+      return 0;
+    }
+    if (!stream->headers_delivered) {
+      complete(-1, "HTTP/2 响应缺少最终响应头");
       return 0;
     }
     if (error_code == NGHTTP2_NO_ERROR) {

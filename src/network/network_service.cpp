@@ -4,20 +4,20 @@
 #include <atomic>
 #include <cctype>
 #include <charconv>
-#include <functional>
-#include <queue>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
+#include <queue>
 #include <string>
 #include <string_view>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "base/hash_map.h"
 #include "network/atomic_wait.h"
 #include "network/browser_profile.h"
 #include "network/content_decoder.h"
@@ -85,9 +85,9 @@ void AppendHttp1HeaderName(std::string* out, std::string_view name) {
       upper = true;
       continue;
     }
-    out->push_back(upper ? static_cast<char>(std::toupper(
-                               static_cast<unsigned char>(c)))
-                         : c);
+    out->push_back(
+        upper ? static_cast<char>(std::toupper(static_cast<unsigned char>(c)))
+              : c);
     upper = false;
   }
 }
@@ -95,7 +95,8 @@ void AppendHttp1HeaderName(std::string* out, std::string_view name) {
 // 分片亲和性：只哈希 scheme://authority，避免同源请求落到不同网络线程。
 size_t OriginHash(std::string_view url) {
   const size_t scheme_end = url.find("://");
-  const size_t start = scheme_end == std::string_view::npos ? 0 : scheme_end + 3;
+  const size_t start =
+      scheme_end == std::string_view::npos ? 0 : scheme_end + 3;
   const size_t path = url.find('/', start);
   const std::string_view origin =
       url.substr(0, path == std::string_view::npos ? url.size() : path);
@@ -313,9 +314,9 @@ struct NetworkService::Impl {
   static constexpr size_t kMaxParserPool = 128;
 
   // 以下容器只在服务线程访问（Stop() 在 join 之后清理）。
-  std::unordered_map<uint64_t, std::shared_ptr<RequestContext>> requests;
+  base::FlatHashMap<uint64_t, std::shared_ptr<RequestContext>> requests;
   Clock::time_point last_purge{Clock::time_point::min()};
-  std::unordered_map<uint64_t, std::shared_ptr<RequestContext>> closing;
+  base::FlatHashMap<uint64_t, std::shared_ptr<RequestContext>> closing;
   bool stopping{false};
 
   // HTTP/1.1 keep-alive 连接池（只在服务线程访问）。
@@ -323,13 +324,13 @@ struct NetworkService::Impl {
     std::unique_ptr<TlsClient> client;
     Clock::time_point idle_since{};
   };
-  std::unordered_map<std::string, std::vector<std::shared_ptr<IdleConnection>>>
+  base::FlatHashMap<std::string, std::vector<std::shared_ptr<IdleConnection>>>
       idle_pool;
   // 已退役、等待 uv 关闭完成的连接（不能在 close 回调返回前析构）。
   std::vector<std::unique_ptr<TlsClient>> retired_clients;
 
   // HTTP/2 连接池（一条连接多路复用多个请求）与退役表。
-  std::unordered_map<std::string, std::shared_ptr<H2Entry>> h2_pool;
+  base::FlatHashMap<std::string, std::shared_ptr<H2Entry>> h2_pool;
   std::vector<std::shared_ptr<H2Entry>> retired_h2_entries;
   // 单 origin 的空闲连接上限。低于并发请求数时会在高并发下反复淘汰/新建连接
   // （TLS 握手 + 端口压力），因此给足余量；空闲连接仍受 60s 超时回收。
@@ -344,7 +345,7 @@ struct NetworkService::Impl {
     BrowserProfile profile;
   };
   std::mutex profile_mutex;
-  std::unordered_map<std::string, std::unique_ptr<CustomProfile>>
+  base::FlatHashMap<std::string, std::unique_ptr<CustomProfile>>
       custom_profiles;
 
   // 多网络线程分片：shards 是独立启动的 NetworkService（各自一个 NetworkThread
@@ -628,9 +629,9 @@ std::string NetworkService::Impl::PoolKey(const RequestContext& context) const {
   }
   key += ':';
   char port_buffer[8];
-  const auto port_result = std::to_chars(port_buffer,
-                                         port_buffer + sizeof(port_buffer),
-                                         EffectivePort(context.url));
+  const auto port_result =
+      std::to_chars(port_buffer, port_buffer + sizeof(port_buffer),
+                    EffectivePort(context.url));
   key.append(port_buffer, port_result.ptr);
   key += '|';
   if (context.profile != nullptr) {
@@ -722,7 +723,9 @@ void NetworkService::Impl::PurgeIdleConnections() {
       }
     }
     if (list.empty()) {
-      it = idle_pool.erase(it);
+      // absl::flat_hash_map::erase(iterator) 返回 void，不能写 it = erase(it)。
+      const auto to_erase = it++;
+      idle_pool.erase(to_erase);
     } else {
       ++it;
     }
@@ -1107,8 +1110,8 @@ void NetworkService::Impl::StartHttp1(
       (!context->proxy.username.empty() || !context->proxy.password.empty()) &&
       !has_proxy_authorization;
 
-  size_t estimated =
-      method.size() + target.size() + host_value.size() + request.body.size() + 64;
+  size_t estimated = method.size() + target.size() + host_value.size() +
+                     request.body.size() + 64;
   for (const auto& [name, value] : context->headers) {
     estimated += name.size() + value.size() + 4;
   }
@@ -1158,10 +1161,9 @@ void NetworkService::Impl::StartHttp1(
   message.append("\r\n").append(request.body);
 
   context->response.protocol = "http/1.1";
-  context->http1 = AcquireParser(
-      request.method == HttpMethod::kHead ||
-      (!request.method_string.empty() &&
-       IEquals(request.method_string, "head")));
+  context->http1 = AcquireParser(request.method == HttpMethod::kHead ||
+                                 (!request.method_string.empty() &&
+                                  IEquals(request.method_string, "head")));
   if (!context->client->WriteOwned(std::move(message))) {
     FinishError(context, "发送 HTTP/1.1 请求失败", false, false);
   }
@@ -1506,9 +1508,12 @@ void NetworkService::Impl::OnData(
                 false, false);
     return;
   }
-  if (!context->headers_delivered && context->http1->head().status_code != 0) {
+  const int head_status = context->http1->head().status_code;
+  const bool interim =
+      head_status >= 100 && head_status < 200 && head_status != 101;
+  if (!context->headers_delivered && head_status != 0 && !interim) {
     ResponseStartInfo info;
-    info.status_code = context->http1->head().status_code;
+    info.status_code = head_status;
     info.status_text = context->http1->head().status_text;
     info.url = context->url.full;
     info.headers = context->http1->head().headers;
@@ -1546,6 +1551,12 @@ void NetworkService::Impl::OnResponseHead(
     const std::shared_ptr<RequestContext>& context,
     ResponseStartInfo info) {
   if (context->finished || context->headers_delivered) {
+    return;
+  }
+  // 1xx（100 Continue / 103 Early Hints）是临时响应，必须继续等最终响应；
+  // 101 Switching Protocols 例外：升级成功，按最终响应返回。
+  if (info.status_code >= 100 && info.status_code < 200 &&
+      info.status_code != 101) {
     return;
   }
   context->response.status_code = info.status_code;
@@ -1796,8 +1807,8 @@ void NetworkService::Impl::ScheduleTimeout(
     return;
   }
   context->deadline =
-      Clock::now() +
-      std::chrono::milliseconds(static_cast<int64_t>(context->request.timeout_ms));
+      Clock::now() + std::chrono::milliseconds(
+                         static_cast<int64_t>(context->request.timeout_ms));
   timeout_heap.emplace(context->deadline, context->id);
   if (!timeout_tick_armed) {
     timeout_tick_armed = true;
@@ -2045,7 +2056,8 @@ bool NetworkService::RegisterBrowserProfile(
     std::vector<std::pair<std::string, std::string>> headers) {
   bool ok = impl_->RegisterBrowserProfile(name, tls, h2, user_agent, headers);
   for (auto& shard : impl_->shards) {
-    ok = shard->RegisterBrowserProfile(name, tls, h2, user_agent, headers) && ok;
+    ok =
+        shard->RegisterBrowserProfile(name, tls, h2, user_agent, headers) && ok;
   }
   // Start() 之后才创建分片时重放（分片已存在时 EnsureShards 不会再创建）。
   impl_->profile_registrations.push_back(

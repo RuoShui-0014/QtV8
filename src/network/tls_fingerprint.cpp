@@ -10,8 +10,9 @@
 #include <cstring>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <vector>
+
+#include "base/hash_map.h"
 
 namespace net {
 namespace {
@@ -166,7 +167,7 @@ std::string BuildCipherString(const std::vector<uint16_t>& ciphers) {
     key += ToHex(id);
   }
   static std::mutex mutex;
-  static std::unordered_map<std::string, std::string> cache;
+  static base::NodeHashMap<std::string, std::string> cache;
   {
     std::lock_guard<std::mutex> lock(mutex);
     auto it = cache.find(key);

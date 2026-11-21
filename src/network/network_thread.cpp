@@ -5,10 +5,11 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
-#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
+
+#include "base/hash_map.h"
 
 namespace net {
 namespace {
@@ -54,7 +55,7 @@ struct NetworkThread::Impl {
   // 定时器相关的低频状态单独一把锁，避免和任务队列竞争。
   mutable std::mutex timer_mutex;
   std::vector<DelayedTask*> pending_timers;
-  std::unordered_map<uint64_t, DelayedTask*> armed_timers;
+  base::FlatHashMap<uint64_t, DelayedTask*> armed_timers;
   std::unordered_set<uint64_t> canceled_timers;
   uint64_t next_timer_id{1};
 

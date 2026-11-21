@@ -2,6 +2,8 @@
 
 #include <uv.h>
 
+#include "base/hash_map.h"
+
 #if defined(_WIN32)
 #include <winsock2.h>
 #else
@@ -16,7 +18,6 @@
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -44,8 +45,8 @@ struct DnsEntry {
 };
 
 std::mutex g_dns_mutex;
-std::unordered_map<std::string, DnsEntry>* DnsCache() {
-  static auto* cache = new std::unordered_map<std::string, DnsEntry>();
+base::NodeHashMap<std::string, DnsEntry>* DnsCache() {
+  static auto* cache = new base::NodeHashMap<std::string, DnsEntry>();
   return cache;
 }
 
