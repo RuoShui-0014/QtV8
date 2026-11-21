@@ -1,22 +1,41 @@
 #pragma once
 
+#include <algorithm>
 #include <cstdint>
-#include <map>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "base/callback.h"
 
 namespace net {
 
-struct HttpResponse;
+// ===========================================================================
+// 回调类型别名 (XMLHttpRequest 风格)
+// ===========================================================================
+struct HttpResponse;  // 前置声明
+struct ResponseStartInfo;
 
 using ResponseCallback = base::Callback<void(const HttpResponse&)>;
 using DataCallback = base::Callback<void(const char* data, size_t size)>;
 using VoidCallback = base::Callback<void()>;
 using ErrorCallback = base::Callback<void(const std::string& error)>;
 
+// 响应头就绪（首次收到响应头）时的信息：状态码 / 原因短语 / 实际 URL / 响应头。
+// 回调只在调用期间有效，实现方需要自己拷贝需要的数据。
+struct ResponseStartInfo {
+  int32_t status_code{0};
+  std::string status_text;
+  std::string url;
+  std::vector<std::pair<std::string, std::string>> headers;
+};
+
+using HeadersCallback = base::Callback<void(const ResponseStartInfo& info)>;
+
+// ===========================================================================
+// HTTP Method
+// ===========================================================================
 enum class HttpMethod : uint8_t {
   kGet = 0,
   kPost,
@@ -29,33 +48,76 @@ enum class HttpMethod : uint8_t {
   kTrace
 };
 
-std::string_view HttpMethodToString(HttpMethod method);
+inline std::string_view HttpMethodToString(HttpMethod method) {
+  switch (method) {
+    case HttpMethod::kGet:
+      return "GET";
+    case HttpMethod::kPost:
+      return "POST";
+    case HttpMethod::kPut:
+      return "PUT";
+    case HttpMethod::kDelete:
+      return "DELETE";
+    case HttpMethod::kPatch:
+      return "PATCH";
+    case HttpMethod::kHead:
+      return "HEAD";
+    case HttpMethod::kOptions:
+      return "OPTIONS";
+    case HttpMethod::kConnect:
+      return "CONNECT";
+    case HttpMethod::kTrace:
+      return "TRACE";
+  }
+  return "GET";
+}
 
-HttpMethod StringToHttpMethod(std::string_view method);
-
+// ===========================================================================
+// HTTP Headers（有序、允许重名；vector 存储避免每个头部一次节点分配）
+// ===========================================================================
 class HttpHeaders {
  public:
-  using HeaderMap = std::multimap<std::string, std::string, std::less<>>;
+  using HeaderMap = std::vector<std::pair<std::string, std::string>>;
 
   void Add(std::string key, std::string value) {
-    headers_.emplace(std::move(key), std::move(value));
+    headers_.emplace_back(std::move(key), std::move(value));
   }
 
   void Set(std::string key, std::string value) {
-    headers_.erase(key);
-    headers_.emplace(std::move(key), std::move(value));
+    headers_.erase(
+        std::remove_if(headers_.begin(), headers_.end(),
+                       [&key](const auto& item) { return item.first == key; }),
+        headers_.end());
+    headers_.emplace_back(std::move(key), std::move(value));
   }
 
   [[nodiscard]] bool Has(std::string_view key) const {
-    return headers_.find(key) != headers_.end();
+    for (const auto& [name, value] : headers_) {
+      if (name == key) {
+        return true;
+      }
+    }
+    return false;
   }
 
   [[nodiscard]] std::string_view Get(std::string_view key) const {
-    auto it = headers_.find(key);
-    if (it != headers_.end()) {
-      return it->second;
+    for (const auto& [name, value] : headers_) {
+      if (name == key) {
+        return value;
+      }
     }
     return {};
+  }
+
+  [[nodiscard]] size_t size() const { return headers_.size(); }
+  [[nodiscard]] bool empty() const { return headers_.empty(); }
+  void Clear() { headers_.clear(); }
+
+  // 直接接管一个已经排好序/成形的头部列表（零拷贝）。
+  static HttpHeaders FromVector(HeaderMap headers) {
+    HttpHeaders result;
+    result.headers_ = std::move(headers);
+    return result;
   }
 
   [[nodiscard]] const HeaderMap& All() const { return headers_; }
@@ -73,6 +135,9 @@ class HttpHeaders {
   HeaderMap headers_;
 };
 
+// ===========================================================================
+// URL
+// ===========================================================================
 struct Url {
   std::string scheme;
   std::string host;
@@ -85,15 +150,28 @@ struct Url {
   [[nodiscard]] std::string ToString() const { return full; }
 };
 
+// ===========================================================================
+// HTTP Request
+// ===========================================================================
 struct HttpRequest {
   HttpMethod method{HttpMethod::kGet};
+  // 自定义方法名：非空时优先于 method 枚举（XHR 允许任意合法的 method token，
+  // 如 WebDAV 的 PROPFIND / REPORT）。
+  std::string method_string;
   std::string url;
   HttpHeaders headers;
+  // 有序请求头：NetworkService 会先按此顺序输出，再补 headers 中未出现的项
+  // （浏览器指纹需要精确的头部顺序）。
+  std::vector<std::pair<std::string, std::string>> ordered_headers;
   std::string body;
   int32_t timeout_ms{30000};  // 超时(毫秒)
   bool follow_redirects{true};
   int32_t max_redirects{10};
   bool verify_ssl{false};  // 默认关闭 (如需验证请设置 CA 包路径)
+  std::string ca_file;     // 自定义 CA（verify_ssl 时使用）
+  std::string ca_path;
+  // 代理：http://[user:pass@]host:port 或 socks5://[user:pass@]host:port。
+  // 空表示直连；https 代理暂不支持。
   std::string proxy;
   std::string user_agent{
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -108,6 +186,21 @@ struct HttpRequest {
   bool tcp_fast_open{true};
 
   // ==================================================================
+  // NetworkService（libuv + BoringSSL）使用的浏览器模拟选项
+  // ==================================================================
+  // 浏览器画像名称（"chrome"/"chrome_120"/"firefox"/"safari"）。非空时
+  // 自动套用对应的 TLS + HTTP/2 指纹与默认请求头。
+  std::string browser_profile;
+  // 单独覆盖 TLS 指纹名称；为空时随 browser_profile。
+  std::string tls_profile;
+  // 是否允许 HTTP/2（https 且服务端 ALPN 选择 h2 时生效）。
+  bool enable_http2{true};
+  // 是否解码 gzip/deflate 响应体。
+  bool decompress{true};
+  // 是否自动填充浏览器默认请求头（默认在 browser_profile 非空时开启）。
+  bool browser_headers{true};
+
+  // ==================================================================
   // XHR 风格回调 — 直接在 HttpRequest 上设置
   //
   // 生命周期:
@@ -116,15 +209,19 @@ struct HttpRequest {
   //                                                           onloadend
   //                                                           (always)
   // ==================================================================
-  VoidCallback onloadstart;  // 首次收到响应头时
-  DataCallback onprogress;   // 每块数据到达时 (data, size)
-  ResponseCallback onload;   // 请求成功完成
-  ErrorCallback onerror;     // 网络错误
-  VoidCallback ontimeout;    // 超时
-  VoidCallback onabort;      // 被取消
-  VoidCallback onloadend;    // 请求结束 (无论成功/失败)
+  HeadersCallback
+      onloadstart;          // 首次收到响应头时（状态码 / 原因短语 / 响应头）
+  DataCallback onprogress;  // 每块数据到达时 (data, size)
+  ResponseCallback onload;  // 请求成功完成
+  ErrorCallback onerror;    // 网络错误
+  VoidCallback ontimeout;   // 超时
+  VoidCallback onabort;     // 被取消
+  VoidCallback onloadend;   // 请求结束 (无论成功/失败)
 };
 
+// ===========================================================================
+// HTTP Response
+// ===========================================================================
 struct HttpResponse {
   int32_t status_code{0};
   std::string status_text;
@@ -137,6 +234,14 @@ struct HttpResponse {
   std::string effective_url;
   bool success{false};
   std::string error_message;
+
+  // NetworkService 附加的诊断信息。
+  std::string protocol;        // "h2" / "http/1.1"
+  std::string alpn;            // 协商出的 ALPN
+  std::string tls_ja3;         // 实际 ClientHello 的 JA3
+  std::string h2_fingerprint;  // 期望的 Akamai 指纹
+  int32_t redirect_count{0};
+  bool was_compressed{false};
 
   [[nodiscard]] bool Ok() const {
     return status_code >= 200 && status_code < 300;

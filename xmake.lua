@@ -38,7 +38,7 @@ end
 
 includes("src")
 includes("src/base")
+includes("src/core_sdk")
 includes("src/network")
-includes("src/v8_embedded")
-includes("src/interface")
 includes("src/run_loop")
+includes("src/v8_embedded")

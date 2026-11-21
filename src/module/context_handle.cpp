@@ -2,7 +2,7 @@
 
 #include <src/debug/debug-interface.h>
 
-#include "interface/dao.h"
+#include "core_sdk/dao.h"
 #include "module/isolate_handle.h"
 #include "v8_embedded/script_wrappable.h"
 #include "v8_embedded/v8_binding.h"

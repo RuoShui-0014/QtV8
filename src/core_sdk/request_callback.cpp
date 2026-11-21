@@ -1,6 +1,6 @@
-#include "interface/request_callback.h"
+#include "core_sdk/request_callback.h"
 
-#include "interface/request.h"
+#include "core_sdk/request.h"
 #include "v8-object.h"
 
 namespace qtv8 {

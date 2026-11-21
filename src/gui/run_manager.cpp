@@ -10,7 +10,7 @@
 #include "base/ref_counter.h"
 #include "gui/QtV8GUI.h"
 #include "gui/qt_console_delegate.h"
-#include "interface/dao.h"
+#include "core_sdk/dao.h"
 #include "module/context_handle.h"
 #include "module/initializer.h"
 #include "module/isolate_handle.h"

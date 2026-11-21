@@ -1,9 +1,5 @@
 #include "network/websocket_server.h"
 
-#include <libwebsockets.h>
-#include <spdlog/spdlog.h>
-#include <uv.h>
-
 #include <cstring>
 #include <deque>
 #include <mutex>
@@ -11,6 +7,9 @@
 #include <vector>
 
 #include "base/hash_map.h"
+#include "libwebsockets.h"
+#include "spdlog/spdlog.h"
+#include "uv.h"
 
 namespace net {
 
@@ -268,6 +267,12 @@ bool WebSocketServer::Listen(uv_loop_t* loop,
   if (impl_->running) {
     return false;
   }
+
+  // libwebsockets 默认把启动日志（"LWS: ..." / "Using foreign event loop"）
+  // 直接写到 stderr；dweb 的 FTXUI 全屏界面会被这些行破坏。只保留错误和警告。
+  static std::once_flag lws_log_once;
+  std::call_once(lws_log_once,
+                 [] { lws_set_log_level(LLL_ERR | LLL_WARN, nullptr); });
 
   lws_context_creation_info info{};
   info.port = port;
