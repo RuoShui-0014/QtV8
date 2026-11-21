@@ -5,7 +5,6 @@
 #include <atomic>
 #include <mutex>
 #include <thread>
-#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -56,7 +55,7 @@ struct NetworkThread::Impl {
   mutable std::mutex timer_mutex;
   std::vector<DelayedTask*> pending_timers;
   base::FlatHashMap<uint64_t, DelayedTask*> armed_timers;
-  std::unordered_set<uint64_t> canceled_timers;
+  base::FlatHashSet<uint64_t> canceled_timers;
   uint64_t next_timer_id{1};
 
   std::atomic<bool> running{false};
