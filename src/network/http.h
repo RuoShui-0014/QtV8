@@ -18,6 +18,8 @@ struct HttpResponse;  // 前置声明
 struct ResponseStartInfo;
 
 using ResponseCallback = base::Callback<void(const HttpResponse&)>;
+// 可移动版本：同步 Execute 等场景直接把响应 move 出去，避免大 body 拷贝。
+using OwnedResponseCallback = base::Callback<void(HttpResponse&&)>;
 using DataCallback = base::Callback<void(const char* data, size_t size)>;
 using VoidCallback = base::Callback<void()>;
 using ErrorCallback = base::Callback<void(const std::string& error)>;
@@ -213,6 +215,7 @@ struct HttpRequest {
       onloadstart;          // 首次收到响应头时（状态码 / 原因短语 / 响应头）
   DataCallback onprogress;  // 每块数据到达时 (data, size)
   ResponseCallback onload;  // 请求成功完成
+  OwnedResponseCallback onload_owned;  // 请求成功完成（响应可 move，优先于 onload）
   ErrorCallback onerror;    // 网络错误
   VoidCallback ontimeout;   // 超时
   VoidCallback onabort;     // 被取消

@@ -81,85 +81,46 @@ Firefox/Safari 画像用于「非 Chrome」场景，**不等于**真实浏览器
   worker 的 `sec-fetch-dest`、`priority`、`sec-ch-ua` 组合不同。
 * **JS 层指纹**（Canvas/WebGL/Audio…）：本模块不涉及。
 
-## 3. 性能（本机 Windows，Release 语义的 debug 构建）
+## 3. 性能与常见网络库对比
 
-```powershell
-build\windows\x64\debug\test_network_client.exe --bench --bench-live --bench-requests=500
-# release 构建（数字更接近真实吞吐）
-xmake f -y -m release --node_sdk= --v8_dir="E:/src/v8_13.0.245.18/v8" -o build_release
-xmake build -y test_network_client
-build_release\windows\x64\release\test_network_client.exe --bench --bench-requests=2000
-```
+基准工程见 [`bench/network/README.md`](../../bench/network/README.md)：本地 libuv 单线程 HTTP/1.1 服务端 + 三个客户端（NetworkService / libcurl / cpp-httplib），同一台机器、同一个服务端交替运行，每项 3 轮取中位数。
 
-本机 Windows 实测（`--bench --bench-requests=2000`）：
+环境：Windows 11 / x64、clang-cl + VS2022、Release、本机 loopback，20000 请求（64 KiB 场景 2000 请求）。
 
-| 场景 | debug 构建 | release 构建 |
-|------|-----------|--------------|
-| 本地 HTTP/1.1 顺序（连接复用） | **~16k req/s**（p50 0.06 ms） | **~26k req/s**（p50 0.04 ms） |
-| 本地 HTTP/1.1 32 线程并发 | **~23.5k req/s** | **~48k req/s** |
-| 本地 HTTP/1.1 异步在途 64 | **~25k req/s** | **~50k req/s** |
-| 本地 64 KiB 响应 | **~740 MB/s** | **~980 MB/s** |
-| 线程往返（空任务，衡量 Execute 固定开销） | **~0.8 µs/次** | **~2.4–3.6 µs/次** |
+### 3.1 小响应（2 B）
 
-真实网络（Cloudflare，debug 构建）：
+| 客户端 | 1 线程 | 4 线程 | 8 线程 |
+|--------|-------:|-------:|-------:|
+| NetworkService（同步 Execute） | 25.1k req/s | 51.0k req/s | 52.3k req/s |
+| **NetworkService（异步，inflight=32）** | **58.8k req/s** | — | — |
+| libcurl 8.21（easy，连接复用） | 30.7k req/s | 65.5k req/s | 66.4k req/s |
+| cpp-httplib 0.53 | 32.3k req/s | 64.6k req/s | 65.2k req/s |
 
-| 场景 | 结果 |
-|------|------|
-| 每请求独立连接 | 501 ms/请求（TCP 165 + TLS 168 + RTT） |
-| 连接复用（HTTP/2） | **176 ms/请求**（≈1 RTT，10 次请求只握手 1 次） |
+### 3.2 大响应（64 KiB）
 
-### 3.1 固定开销是怎么降下来的
+| 客户端 | 1 线程 | 4 线程 |
+|--------|-------:|-------:|
+| NetworkService（同步 Execute） | 9.6k req/s / 601 MB/s | 14.5k req/s / 904 MB/s |
+| **NetworkService（异步，inflight=32）** | **40.2k req/s / 2514 MB/s** | — |
+| libcurl 8.21 | 20.6k req/s / 1288 MB/s | 41.3k req/s / 2579 MB/s |
+| cpp-httplib 0.53 | 17.0k req/s / 1062 MB/s | 36.4k req/s / 2278 MB/s |
 
-`Execute` 的空任务往返从 ~8–10 µs 降到 **~2.4–3.6 µs（release）/ ~0.8 µs（debug，服务线程热循环）**：
+### 3.3 解读
 
-1. **分片任务队列**（16 个 shard）：每个生产者线程固定一个 shard，避免 32 线程抢同一把队列锁；
-2. **合并唤醒**：`wake_pending` 原子标志保证同一时刻最多一个 `uv_async_send`，
-   循环线程一次 `Drain` 批量处理所有 shard；
-3. **去掉条件变量**：`Execute` 等待改用 `WaitOnAddress`（Windows）/ futex（Linux）+
-   短暂自旋（5 µs）后阻塞，并用 `WakeByAddress*` 唤醒；
-4. **缓存连接池 key**：`PoolKey` 只在每次 attempt 计算一次；过期连接清理限频到 500 ms，
-   不再每请求扫描整个连接池；
-5. **写路径零拷贝**：明文 HTTP/1.1 的请求报文直接 `swap` 进 `uv_write` 缓冲；
-   TLS 路径把 `BIO_read` 直接读进输出缓冲（去掉 stack buffer→append 的第二次拷贝），
-   `DrainOutput` 在目标为空时直接交换缓冲区；
-6. **读缓冲 / 写请求对象池**：读缓冲每连接复用，`WriteRequest` 池化，热路径无 malloc/free。
+* 同步 `Execute` 每次请求有「生产者→网络线程」和「网络线程→生产者」两次跨线程唤醒（空任务往返实测约 3 µs），单线程比纯单线程库低约 20%；多线程受单个网络线程处理能力限制，约 52k req/s。
+* 异步在途模式（XHR 实际走的路径）单线程 58.8k req/s，高于 libcurl / cpp-httplib 单线程，接近它们 4–8 线程的水平。
+* 64 KiB 响应下同步路径需要把 body 收进 `HttpResponse`，约 600 MB/s；异步 2.5 GB/s，与 libcurl 4 线程持平，超过 cpp-httplib。
+* 高吞吐场景请使用异步 `Send`；`Execute` 更适合低并发、简单同步逻辑。
 
-> 空任务往返在 release 下约 2.4–3.6 µs，主要下限是「生产者唤醒服务线程」+「服务线程
-> 唤醒调用线程」两次 OS 调度；继续压低需要让服务线程常驻自旋，但那样会阻塞 libuv
-> 读事件、拉高真实请求延迟，因此没有采用。
+### 3.4 本轮优化
 
-### 3.2 解析器 microbenchmark（与端到端分开）
+* 每源空闲连接上限 32 → 256：32+ 并发在途时不再反复建连（2000 请求的 `h1_created` 从 704 降到 64）。
+* 请求超时从「每请求一个 uv timer」改为 10 ms 统一 tick + 最小堆：去掉每请求两次定时器队列操作，同步吞吐约 +4%。
+* HTTP/1.1 请求序列化不再构造中间 header vector、不再为每个头名做 `LowerAscii` 临时字符串，约 +4%。
+* 新增 `HttpRequest::onload_owned`（可移动回调）：`Execute` 不再复制响应体，64 KiB 同步 490 → 601 MB/s。
+* （前一轮）ALPN 协商为 http/1.1 时清理 h2 占位条目：修复同源第二次请求永久排队。
 
-解析器性能单独测，不混进网络基准：
-
-```powershell
-build\windows\x64\debug\test_network_http1.exe --bench
-```
-
-实测（llhttp，4.3 KB 响应：197 B 头 + 4 KiB body，5 万次循环）：
-
-| 方式 | 结果 |
-|------|------|
-| 整块喂入 | **~2.0 µs/req（~2.1 GB/s）** |
-| 逐字节喂入 | **~69 µs/req（16.2 ns/byte）** |
-
-说明：
-
-* 与早期实现相比（顺序 11.3k、并发 9.5k、64 KiB 575 MB/s），主要优化：
-  1. 每源空闲连接上限 8 → 32（32 线程并发不再反复建连）；
-  2. 响应头/响应体零拷贝：`HttpHeaders` 改为有序 vector（去掉每个头部一次
-     multimap 节点分配），头部直接 move 给 `HttpResponse`，无解压/无
-     `onprogress` 时 llhttp 把 body 直接写进 `response.body`；
-  3. 复用读缓冲（去掉每次 read 的 64 KiB malloc/free）与写请求池
-     （keep-alive 热路径不再 new/delete `WriteRequest`）；
-  4. 大小写不敏感比较不再分配临时小写字符串；请求报文按长度 reserve；
-  5. 成功路径同步从请求表移除上下文，省掉每请求一次 uv_async 唤醒；
-  6. 放大 socket 收发缓冲（1 MiB）。
-* `NetworkService::SetReuseConnections(false)` 可关闭连接复用，用于对比/调试。
-* 连接池参数：HTTP/1.1 每源最多 32 条空闲连接、空闲 60 s 淘汰；HTTP/2 每源一条
-  连接，多路复用所有并发流。
-
-## 3.3 代理
+## 3.5 代理
 
 `HttpRequest::proxy` 支持：
 

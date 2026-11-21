@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <atomic>
 #include <cctype>
+#include <charconv>
+#include <functional>
+#include <queue>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -217,7 +220,8 @@ struct RequestContext : public std::enable_shared_from_this<RequestContext> {
 
   ResponseStartInfo start_info;
   HttpResponse response;
-  NetworkThread::TaskId timeout_timer{0};
+  // 请求超时截止时间（Clock 纪元）；只有 >0 的 timeout_ms 才会设置。
+  Clock::time_point deadline{};
   Clock::time_point started_at;
   Clock::time_point attempt_started_at;
 
@@ -248,6 +252,14 @@ struct NetworkService::Impl {
   std::atomic<uint64_t> h1_reused_count{0};
   std::atomic<bool> reuse_connections{true};
 
+  // 请求超时统一用最小堆管理，由一个 10ms 的周期任务统一扫描：
+  // 避免每个请求注册/取消一次 uv timer（高频请求下这是可观的开销）。
+  std::priority_queue<std::pair<Clock::time_point, uint64_t>,
+                      std::vector<std::pair<Clock::time_point, uint64_t>>,
+                      std::greater<>>
+      timeout_heap;
+  bool timeout_tick_armed{false};
+
   // 以下容器只在服务线程访问（Stop() 在 join 之后清理）。
   std::unordered_map<uint64_t, std::shared_ptr<RequestContext>> requests;
   Clock::time_point last_purge{Clock::time_point::min()};
@@ -267,8 +279,11 @@ struct NetworkService::Impl {
   // HTTP/2 连接池（一条连接多路复用多个请求）与退役表。
   std::unordered_map<std::string, std::shared_ptr<H2Entry>> h2_pool;
   std::vector<std::shared_ptr<H2Entry>> retired_h2_entries;
-  static constexpr size_t kMaxIdlePerOrigin = 32;
+  // 单 origin 的空闲连接上限。低于并发请求数时会在高并发下反复淘汰/新建连接
+  // （TLS 握手 + 端口压力），因此给足余量；空闲连接仍受 60s 超时回收。
+  static constexpr size_t kMaxIdlePerOrigin = 256;
   static constexpr int kIdleTimeoutSeconds = 60;
+  static constexpr uint64_t kTimeoutTickMs = 10;
 
   // 自定义浏览器画像（可跨线程注册，服务线程读取）。
   struct CustomProfile {
@@ -353,7 +368,8 @@ struct NetworkService::Impl {
   void CloseTransport(const std::shared_ptr<RequestContext>& context,
                       RequestContext::Phase next_phase);
   void RemoveContext(const std::shared_ptr<RequestContext>& context);
-  void CancelTimer(RequestContext* context);
+  void ScheduleTimeout(const std::shared_ptr<RequestContext>& context);
+  void OnTimeoutTick();
 };
 
 bool NetworkService::Impl::Start() {
@@ -421,7 +437,6 @@ void NetworkService::Impl::ShutdownAll() {
       continue;
     }
     context->finished = true;
-    CancelTimer(context.get());
     if (context->request.onerror) {
       context->request.onerror("网络服务已停止");
     }
@@ -728,11 +743,7 @@ void NetworkService::Impl::StartAttempt(
   context->proxy_absolute =
       context->proxy.type == ProxyConfig::Type::kHttp && !https_target;
 
-  if (context->timeout_timer == 0 && context->request.timeout_ms > 0) {
-    context->timeout_timer = thread.PostDelayedTask(
-        [this, context]() { OnTimeout(context); },
-        static_cast<uint64_t>(context->request.timeout_ms));
-  }
+  ScheduleTimeout(context);
 
   BuildHeaders(context);
 
@@ -952,65 +963,77 @@ void NetworkService::Impl::StartHttp1(
              RequestTarget(context->url))
           : RequestTarget(context->url);
 
-  std::vector<std::pair<std::string, std::string>> headers;
-  headers.reserve(context->headers.size() + 2);
-  headers.emplace_back("host", HostHeader(context->url));
-  for (auto& header : context->headers) {
-    const std::string lower = LowerAscii(header.first);
-    if (lower == "host") {
-      headers[0].second = std::move(header.second);
-      continue;
+  // 直接序列化请求报文，避免为头部再复制一份 vector、也避免每个头名做一次
+  // LowerAscii 小字符串分配（IEquals 内部按字符比较）。
+  const std::string computed_host = HostHeader(context->url);
+  std::string_view host_value{computed_host};
+  bool has_content_length = false;
+  bool has_proxy_connection = false;
+  bool has_proxy_authorization = false;
+  for (const auto& [name, value] : context->headers) {
+    if (IEquals(name, "host")) {
+      host_value = value;
+    } else if (IEquals(name, "content-length")) {
+      has_content_length = true;
+    } else if (IEquals(name, "proxy-connection")) {
+      has_proxy_connection = true;
+    } else if (IEquals(name, "proxy-authorization")) {
+      has_proxy_authorization = true;
     }
-    // Chrome 的 HTTP/1.1 请求不发 priority 头（只在 h2 上发）。
-    if (lower == "priority") {
-      continue;
-    }
-    headers.push_back(std::move(header));
-  }
-  // 明文 HTTP 走 HTTP 代理：absolute-form + 代理相关头。
-  if (context->proxy_absolute) {
-    if (!HasHeader(headers, "proxy-connection")) {
-      headers.emplace_back("proxy-connection", "keep-alive");
-    }
-    if ((!context->proxy.username.empty() ||
-         !context->proxy.password.empty()) &&
-        !HasHeader(headers, "proxy-authorization")) {
-      headers.emplace_back("proxy-authorization",
-                           BasicProxyAuthorization(context->proxy.username,
-                                                   context->proxy.password));
-    }
-  }
-  const bool body_method =
-      method == "POST" || method == "PUT" || method == "PATCH";
-  if ((body_method || !request.body.empty()) &&
-      !HasHeader(headers, "content-length")) {
-    headers.emplace_back("content-length", std::to_string(request.body.size()));
   }
 
-  size_t estimated = method.size() + target.size() + request.body.size() + 16;
-  for (const auto& [name, value] : headers) {
+  const bool body_method =
+      method == "POST" || method == "PUT" || method == "PATCH";
+  const bool needs_content_length =
+      (body_method || !request.body.empty()) && !has_content_length;
+  const bool needs_proxy_connection =
+      context->proxy_absolute && !has_proxy_connection;
+  const bool needs_proxy_authorization =
+      context->proxy_absolute &&
+      (!context->proxy.username.empty() || !context->proxy.password.empty()) &&
+      !has_proxy_authorization;
+
+  size_t estimated =
+      method.size() + target.size() + host_value.size() + request.body.size() + 64;
+  for (const auto& [name, value] : context->headers) {
     estimated += name.size() + value.size() + 4;
+  }
+  if (needs_proxy_authorization) {
+    estimated += 128;
   }
   std::string message;
   message.reserve(estimated);
-  message += method;
-  message += ' ';
-  message += target;
-  message += " HTTP/1.1\r\n";
-  for (const auto& [name, value] : headers) {
-    message += name;
-    message += ": ";
-    message += value;
-    message += "\r\n";
+  message.append(method).append(1, ' ').append(target).append(" HTTP/1.1\r\n");
+  message.append("host: ").append(host_value).append("\r\n");
+  for (const auto& [name, value] : context->headers) {
+    if (IEquals(name, "host") || IEquals(name, "priority")) {
+      // host 已按连接池 URL 重写；Chrome 的 HTTP/1.1 不发 priority 头。
+      continue;
+    }
+    message.append(name).append(": ").append(value).append("\r\n");
   }
-  message += "\r\n";
-  message += request.body;
+  if (needs_content_length) {
+    char buffer[24];
+    const auto result =
+        std::to_chars(buffer, buffer + sizeof(buffer), request.body.size());
+    message.append("content-length: ").append(buffer, result.ptr).append("\r\n");
+  }
+  if (needs_proxy_connection) {
+    message.append("proxy-connection: keep-alive\r\n");
+  }
+  if (needs_proxy_authorization) {
+    message.append("proxy-authorization: ")
+        .append(BasicProxyAuthorization(context->proxy.username,
+                                        context->proxy.password))
+        .append("\r\n");
+  }
+  message.append("\r\n").append(request.body);
 
   context->response.protocol = "http/1.1";
   context->http1 = std::make_unique<Http1Parser>(
       request.method == HttpMethod::kHead ||
       (!request.method_string.empty() &&
-       LowerAscii(request.method_string) == "head"));
+       IEquals(request.method_string, "head")));
   if (!context->client->WriteOwned(std::move(message))) {
     FinishError(context, "发送 HTTP/1.1 请求失败", false, false);
   }
@@ -1518,7 +1541,6 @@ void NetworkService::Impl::FinishSuccess(
   }
 
   context->finished = true;
-  CancelTimer(context.get());
   context->response.success = true;
   context->response.error_message.clear();
   if (context->http1 != nullptr) {
@@ -1539,7 +1561,9 @@ void NetworkService::Impl::FinishSuccess(
   requests.erase(context->id);
   closing[context->id] = context;
 
-  if (context->request.onload) {
+  if (context->request.onload_owned) {
+    context->request.onload_owned(std::move(context->response));
+  } else if (context->request.onload) {
     context->request.onload(context->response);
   }
   if (context->request.onloadend) {
@@ -1562,7 +1586,6 @@ void NetworkService::Impl::FinishError(
     return;
   }
   context->finished = true;
-  CancelTimer(context.get());
   context->response.success = false;
   context->response.error_message = message;
   context->response.total_time_ms = MsSince(context->started_at);
@@ -1600,14 +1623,50 @@ void NetworkService::Impl::OnTimeout(
   if (context->finished) {
     return;
   }
-  context->timeout_timer = 0;
   FinishError(context, "请求超时", false, true);
 }
 
-void NetworkService::Impl::CancelTimer(RequestContext* context) {
-  if (context->timeout_timer != 0) {
-    thread.CancelDelayedTask(context->timeout_timer);
-    context->timeout_timer = 0;
+void NetworkService::Impl::ScheduleTimeout(
+    const std::shared_ptr<RequestContext>& context) {
+  if (context->request.timeout_ms <= 0 ||
+      context->deadline != Clock::time_point{}) {
+    return;
+  }
+  context->deadline =
+      Clock::now() +
+      std::chrono::milliseconds(static_cast<int64_t>(context->request.timeout_ms));
+  timeout_heap.emplace(context->deadline, context->id);
+  if (!timeout_tick_armed) {
+    timeout_tick_armed = true;
+    thread.PostDelayedTask([this]() { OnTimeoutTick(); }, kTimeoutTickMs);
+  }
+}
+
+void NetworkService::Impl::OnTimeoutTick() {
+  timeout_tick_armed = false;
+  const Clock::time_point now = Clock::now();
+  while (!timeout_heap.empty() && timeout_heap.top().first <= now) {
+    const std::pair<Clock::time_point, uint64_t> entry = timeout_heap.top();
+    timeout_heap.pop();
+    const auto it = requests.find(entry.second);
+    if (it == requests.end()) {
+      continue;
+    }
+    // 注意拷贝 shared_ptr：FinishError 会从 requests 里 erase，引用会悬空。
+    const std::shared_ptr<RequestContext> context = it->second;
+    if (context->finished || context->deadline != entry.first) {
+      continue;
+    }
+    OnTimeout(context);
+  }
+  if (requests.empty()) {
+    // 全部请求已结束：堆里剩下的都是迟到条目，直接丢弃。
+    timeout_heap = decltype(timeout_heap){};
+    return;
+  }
+  if (!timeout_heap.empty()) {
+    timeout_tick_armed = true;
+    thread.PostDelayedTask([this]() { OnTimeoutTick(); }, kTimeoutTickMs);
   }
 }
 
@@ -1815,7 +1874,9 @@ HttpResponse NetworkService::Execute(HttpRequest request) {
     WakeAtomicFlag(&state->done);
   };
 
-  request.onload = [finish](const HttpResponse& response) { finish(response); };
+  request.onload_owned = [finish](HttpResponse&& response) {
+    finish(std::move(response));
+  };
   request.onerror = [finish](const std::string& error) {
     HttpResponse response;
     response.success = false;
