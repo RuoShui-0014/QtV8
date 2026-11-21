@@ -267,7 +267,14 @@ struct Http1Parser::Impl {
       value.on_chunk_header = &Impl::OnChunkHeader;
       return value;
     }();
-    head = Head{};
+    // 保留 headers/trailers 的 vector 容量（解析器对象池复用时不重新分配）；
+    // 只清空内容，不整体赋值为新的 Head。
+    head.status_code = 0;
+    head.status_text.clear();
+    head.http_major = 1;
+    head.http_minor = 1;
+    head.headers.clear();
+    head.trailers.clear();
     status_text.clear();
     error.clear();
     field.clear();

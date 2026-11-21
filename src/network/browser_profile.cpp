@@ -206,7 +206,7 @@ void BuildBrowserHeaders(
     const BrowserProfile& profile,
     const Url& url,
     std::vector<std::pair<std::string, std::string>>* headers) {
-  const bool https = url.scheme == "https";
+  (void)url;  // Upgrade-Insecure-Requests 在 http/https 下都发送（与 Chrome 一致）。
   for (const auto& [key, value] : profile.headers) {
     if (HasHeader(*headers, key)) {
       continue;
@@ -217,8 +217,6 @@ void BuildBrowserHeaders(
     } else if (key == "accept-encoding") {
       // 与 Chrome 一致；客户端能解压 gzip/deflate/br/zstd 四种编码。
       resolved = "gzip, deflate, br, zstd";
-    } else if (key == "upgrade-insecure-requests" && !https) {
-      continue;
     }
     headers->emplace_back(key, std::move(resolved));
   }

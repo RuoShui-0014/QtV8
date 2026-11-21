@@ -540,6 +540,7 @@ struct TlsClient::Impl {
     engine_options.alpn_override = options.alpn_override;
     engine_options.enable_keylog = options.enable_keylog;
     engine_options.keylog_file = options.keylog_file;
+    engine_options.enable_session_cache = options.enable_session_cache;
     std::string init_error;
     if (!engine.Init(engine_options, &init_error)) {
       BeginClose(init_error.empty() ? "TLS 初始化失败" : init_error);
@@ -891,6 +892,10 @@ const std::string& TlsClient::alpn() const {
 
 const std::string& TlsClient::tls_version() const {
   return impl_->engine.tls_version();
+}
+
+bool TlsClient::tls_session_reused() const {
+  return impl_->engine.session_reused();
 }
 
 const std::string& TlsClient::error() const {

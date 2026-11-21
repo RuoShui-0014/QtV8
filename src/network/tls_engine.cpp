@@ -259,8 +259,7 @@ SSL_CTX* CreateContext(const TlsEngineOptions& options, std::string* error) {
   return ctx;
 }
 
-SSL_CTX* AcquireContext(const TlsEngineOptions& options, std::string* error) {
-  const bool cacheable =
+SSL_CTX* AcquireContext(const TlsEngineOptions& options, std::string* error) {  const bool cacheable =
       !(options.enable_keylog && !options.keylog_file.empty());
   const std::string key = ContextKey(options);
   if (cacheable) {
@@ -285,6 +284,78 @@ SSL_CTX* AcquireContext(const TlsEngineOptions& options, std::string* error) {
   return ctx;
 }
 
+// ---------------------------------------------------------------------------
+// 客户端 TLS 会话缓存：按 host + 指纹名缓存 SSL_SESSION。命中后新连接走
+// resumption（TLS 1.2 session id / TLS 1.3 PSK），省一次完整握手。
+// ---------------------------------------------------------------------------
+namespace {
+
+std::mutex g_session_mutex;
+
+std::unordered_map<std::string, SSL_SESSION*>* SessionCache() {
+  // 与进程同寿命；每个条目持有一份 SSL_SESSION 引用。
+  static auto* cache = new std::unordered_map<std::string, SSL_SESSION*>();
+  return cache;
+}
+
+std::string SessionCacheKey(const TlsEngineOptions& options) {
+  if (options.host.empty()) {
+    return {};
+  }
+  std::string key = options.host;
+  key += '|';
+  key += options.fingerprint != nullptr ? options.fingerprint->name : "default";
+  return key;
+}
+
+SSL_SESSION* AcquireSession(const std::string& key) {
+  if (key.empty()) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  auto& cache = *SessionCache();
+  auto it = cache.find(key);
+  if (it == cache.end()) {
+    return nullptr;
+  }
+  // 在锁内 up_ref，避免与 SaveSession 的淘汰竞争。
+  if (SSL_SESSION_up_ref(it->second) != 1) {
+    return nullptr;
+  }
+  return it->second;
+}
+
+// 接管 session 所有权（SSL_get1_session 的引用）。
+void SaveSession(const std::string& key, SSL_SESSION* session) {
+  if (session == nullptr) {
+    return;
+  }
+  if (key.empty()) {
+    SSL_SESSION_free(session);
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_session_mutex);
+  auto& cache = *SessionCache();
+  auto it = cache.find(key);
+  if (it != cache.end()) {
+    if (it->second == session) {
+      SSL_SESSION_free(session);
+      return;
+    }
+    SSL_SESSION_free(it->second);
+    it->second = session;
+    return;
+  }
+  if (cache.size() >= 64) {
+    auto oldest = cache.begin();
+    SSL_SESSION_free(oldest->second);
+    cache.erase(oldest);
+  }
+  cache.emplace(key, session);
+}
+
+}  // namespace
+
 // ===========================================================================
 // Impl
 // ===========================================================================
@@ -296,6 +367,10 @@ struct TlsEngine::Impl {
   BIO* wbio{nullptr};
 
   bool handshake_done{false};
+  bool session_cache_enabled{false};
+  std::string session_key;
+  // 握手期间把缓存里的 session 钉住，避免并发淘汰导致悬空。
+  SSL_SESSION* pinned_session{nullptr};
   std::string output;
   std::string alpn;
   std::string tls_version{"-"};
@@ -344,6 +419,10 @@ struct TlsEngine::Impl {
 
   void OnHandshakeDone() {
     handshake_done = true;
+    if (pinned_session != nullptr) {
+      SSL_SESSION_free(pinned_session);
+      pinned_session = nullptr;
+    }
     const uint8_t* alpn_data = nullptr;
     unsigned alpn_length = 0;
     SSL_get0_alpn_selected(ssl, &alpn_data, &alpn_length);
@@ -362,6 +441,28 @@ TlsEngine::TlsEngine() : impl_(std::make_unique<Impl>()) {}
 
 TlsEngine::~TlsEngine() {
   if (impl_->ssl != nullptr) {
+    if (impl_->handshake_done && impl_->session_cache_enabled) {
+      // 握手后（尤其是 TLS 1.3 NewSessionTicket 已处理）保存最新会话，
+      // 下次建连即可走 resumption。
+      SSL_SESSION* session = SSL_get1_session(impl_->ssl);
+      if (session != nullptr && SSL_SESSION_is_resumable(session) == 0) {
+        // TLS 1.3 的 NewSessionTicket 是握手后的记录：若前面的 SSL_read 只取到
+        // 响应体，ticket 仍在 SSL 内部/输入缓冲里。关连接前再泵一次，
+        // 让 BoringSSL 处理这些后置记录（不消费应用数据即可）。
+        SSL_SESSION_free(session);
+        char dummy = 0;
+        ERR_clear_error();
+        SSL_read(impl_->ssl, &dummy, 1);
+        session = SSL_get1_session(impl_->ssl);
+      }
+      if (session != nullptr) {
+        SaveSession(impl_->session_key, session);
+      }
+    }
+    if (impl_->pinned_session != nullptr) {
+      SSL_SESSION_free(impl_->pinned_session);
+      impl_->pinned_session = nullptr;
+    }
     SSL_free(impl_->ssl);
   }
   // ctx 由进程级缓存持有，这里不能释放。
@@ -388,6 +489,17 @@ bool TlsEngine::Init(const TlsEngineOptions& options, std::string* error) {
     return false;
   }
   SSL_set_bio(impl.ssl, impl.rbio, impl.wbio);
+
+  // 会话恢复：命中缓存则让本次 ClientHello 携带 session/ticket。
+  impl.session_cache_enabled = options.enable_session_cache;
+  impl.session_key = SessionCacheKey(options);
+  if (impl.session_cache_enabled) {
+    SSL_SESSION* session = AcquireSession(impl.session_key);
+    if (session != nullptr) {
+      impl.pinned_session = session;
+      SSL_set_session(impl.ssl, session);
+    }
+  }
 
   if (!options.host.empty() && !IsIpLiteral(options.host)) {
     SSL_set_tlsext_host_name(impl.ssl, options.host.c_str());
@@ -543,6 +655,10 @@ bool TlsEngine::handshake_done() const {
 
 const std::string& TlsEngine::alpn() const {
   return impl_->alpn;
+}
+
+bool TlsEngine::session_reused() const {
+  return impl_->ssl != nullptr && SSL_session_reused(impl_->ssl) != 0;
 }
 
 const std::string& TlsEngine::tls_version() const {

@@ -58,6 +58,52 @@ bool IEquals(std::string_view a, std::string_view b) {
   return true;
 }
 
+bool StartsWithIgnoreCase(std::string_view text, std::string_view prefix) {
+  if (text.size() < prefix.size()) {
+    return false;
+  }
+  for (size_t i = 0; i < prefix.size(); ++i) {
+    if (std::tolower(static_cast<unsigned char>(text[i])) !=
+        std::tolower(static_cast<unsigned char>(prefix[i]))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// HTTP/1.1 线上头名大小写：Chrome 对普通头用 Title-Case（Host/User-Agent/
+// Sec-Fetch-* ...），但 client hints 的 sec-ch-ua* 保持小写。
+void AppendHttp1HeaderName(std::string* out, std::string_view name) {
+  if (StartsWithIgnoreCase(name, "sec-ch-ua")) {
+    out->append(name);
+    return;
+  }
+  bool upper = true;
+  for (char c : name) {
+    if (c == '-') {
+      out->push_back(c);
+      upper = true;
+      continue;
+    }
+    out->push_back(upper ? static_cast<char>(std::toupper(
+                               static_cast<unsigned char>(c)))
+                         : c);
+    upper = false;
+  }
+}
+
+// 分片亲和性：只哈希 scheme://authority，避免同源请求落到不同网络线程。
+size_t OriginHash(std::string_view url) {
+  const size_t scheme_end = url.find("://");
+  const size_t start = scheme_end == std::string_view::npos ? 0 : scheme_end + 3;
+  const size_t path = url.find('/', start);
+  const std::string_view origin =
+      url.substr(0, path == std::string_view::npos ? url.size() : path);
+  return std::hash<std::string_view>{}(origin);
+}
+
+constexpr uint64_t kShardIdMask = (uint64_t{1} << 56) - 1;
+
 void LowerInPlace(std::string* text) {
   for (char& c : *text) {
     if (c >= 'A' && c <= 'Z') {
@@ -250,6 +296,8 @@ struct NetworkService::Impl {
   std::atomic<uint64_t> h2_reused_count{0};
   std::atomic<uint64_t> h1_created_count{0};
   std::atomic<uint64_t> h1_reused_count{0};
+  std::atomic<uint64_t> tls_handshake_count{0};
+  std::atomic<uint64_t> tls_resumed_count{0};
   std::atomic<bool> reuse_connections{true};
 
   // 请求超时统一用最小堆管理，由一个 10ms 的周期任务统一扫描：
@@ -259,6 +307,10 @@ struct NetworkService::Impl {
                       std::greater<>>
       timeout_heap;
   bool timeout_tick_armed{false};
+
+  // 解析器对象池：keep-alive 热路径不再每请求 new/delete 一个 Http1Parser。
+  std::vector<std::unique_ptr<Http1Parser>> parser_pool;
+  static constexpr size_t kMaxParserPool = 128;
 
   // 以下容器只在服务线程访问（Stop() 在 join 之后清理）。
   std::unordered_map<uint64_t, std::shared_ptr<RequestContext>> requests;
@@ -294,6 +346,14 @@ struct NetworkService::Impl {
   std::mutex profile_mutex;
   std::unordered_map<std::string, std::unique_ptr<CustomProfile>>
       custom_profiles;
+
+  // 多网络线程分片：shards 是独立启动的 NetworkService（各自一个 NetworkThread
+  // 与连接池）；按 origin 哈希把请求固定到一个分片，保留同源连接复用。
+  std::vector<std::unique_ptr<NetworkService>> shards;
+  int network_threads{1};
+  // 已注册画像的重放函数：Start() 创建分片时应用到每个子服务。
+  std::vector<std::function<void(NetworkService&)>> profile_registrations;
+  void EnsureShards();
 
   bool Start();
   void Stop();
@@ -370,13 +430,45 @@ struct NetworkService::Impl {
   void RemoveContext(const std::shared_ptr<RequestContext>& context);
   void ScheduleTimeout(const std::shared_ptr<RequestContext>& context);
   void OnTimeoutTick();
+  std::unique_ptr<Http1Parser> AcquireParser(bool expect_no_body);
+  void ReleaseParser(std::unique_ptr<Http1Parser> parser);
 };
 
 bool NetworkService::Impl::Start() {
-  return thread.Start();
+  EnsureShards();
+  bool ok = thread.Start();
+  for (auto& shard : shards) {
+    ok = shard->Start() && ok;
+  }
+  return ok;
+}
+
+void NetworkService::Impl::EnsureShards() {
+  if (network_threads <= 1) {
+    shards.clear();
+    return;
+  }
+  if (!shards.empty()) {
+    return;  // 已经创建（重启时复用）
+  }
+  shards.reserve(static_cast<size_t>(network_threads - 1));
+  for (int i = 1; i < network_threads; ++i) {
+    auto shard = std::make_unique<NetworkService>();
+    shard->impl_->network_threads = 1;
+    shard->impl_->reuse_connections.store(
+        reuse_connections.load(std::memory_order_relaxed),
+        std::memory_order_relaxed);
+    for (auto& registration : profile_registrations) {
+      registration(*shard);
+    }
+    shards.push_back(std::move(shard));
+  }
 }
 
 void NetworkService::Impl::Stop() {
+  for (auto& shard : shards) {
+    shard->Stop();
+  }
   if (!thread.IsRunning()) {
     requests.clear();
     closing.clear();
@@ -524,11 +616,22 @@ const BrowserProfile* NetworkService::Impl::FindProfile(std::string_view name) {
 // HTTP/1.1 keep-alive 连接池
 // ---------------------------------------------------------------------------
 std::string NetworkService::Impl::PoolKey(const RequestContext& context) const {
-  std::string key = context.url.scheme;
+  // 热路径：不产生临时小写字符串、端口用 to_chars，减少每次 attempt 的分配。
+  std::string key;
+  key.reserve(context.url.scheme.size() + context.url.host.size() +
+              context.request.ca_file.size() + context.request.ca_path.size() +
+              64);
+  key += context.url.scheme;
   key += "://";
-  key += LowerAscii(context.url.host);
+  for (char c : context.url.host) {
+    key += (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c;
+  }
   key += ':';
-  key += std::to_string(EffectivePort(context.url));
+  char port_buffer[8];
+  const auto port_result = std::to_chars(port_buffer,
+                                         port_buffer + sizeof(port_buffer),
+                                         EffectivePort(context.url));
+  key.append(port_buffer, port_result.ptr);
   key += '|';
   if (context.profile != nullptr) {
     key += context.profile->name;
@@ -719,6 +822,7 @@ void NetworkService::Impl::StartAttempt(
       context->h2 != nullptr ? context->h2->ToAkamaiString() : std::string();
   context->headers.clear();
   context->decoder.reset();
+  ReleaseParser(std::move(context->http1));
   context->http1.reset();
   context->h2_entry.reset();
   context->h2_stream = 0;
@@ -847,6 +951,7 @@ void NetworkService::Impl::StartAttempt(
   options.verify_peer = context->request.verify_ssl;
   options.ca_file = context->request.ca_file;
   options.ca_path = context->request.ca_path;
+  options.enable_session_cache = context->request.enable_tls_session_cache;
   options.fingerprint = options.use_tls ? context->tls : nullptr;
   options.alps_settings =
       context->h2 != nullptr ? context->h2->SerializeSettingsPayload() : "";
@@ -910,6 +1015,8 @@ void NetworkService::Impl::BuildHeaders(
       headers.emplace_back("user-agent", context->profile->user_agent);
     } else if (!request.user_agent.empty()) {
       headers.emplace_back("user-agent", request.user_agent);
+    } else if (request.send_default_user_agent) {
+      headers.emplace_back("user-agent", std::string(kDefaultUserAgent));
     }
   }
   if (request.decompress && !HasHeader(headers, "accept-encoding")) {
@@ -940,6 +1047,13 @@ void NetworkService::Impl::OnConnected(
   context->response.tls_time_ms = context->client->tls_time_ms();
   context->response.alpn = context->client->alpn();
   context->response.tls_ja3 = context->client->ja3();
+  if (context->url.scheme == "https") {
+    if (context->client->tls_session_reused()) {
+      tls_resumed_count.fetch_add(1, std::memory_order_relaxed);
+    } else {
+      tls_handshake_count.fetch_add(1, std::memory_order_relaxed);
+    }
+  }
   context->phase = RequestContext::Phase::kActive;
 
   const bool use_http2 = context->request.enable_http2 &&
@@ -1002,21 +1116,35 @@ void NetworkService::Impl::StartHttp1(
     estimated += 128;
   }
   std::string message;
-  message.reserve(estimated);
+  message.reserve(estimated + 32);
+  const bool browser_headers = context->profile != nullptr;
   message.append(method).append(1, ' ').append(target).append(" HTTP/1.1\r\n");
-  message.append("host: ").append(host_value).append("\r\n");
+  message.append(browser_headers ? "Host: " : "host: ")
+      .append(host_value)
+      .append("\r\n");
+  if (browser_headers) {
+    // Chrome 的 HTTP/1.1 请求带 Connection: keep-alive（h2 禁止该头）。
+    message.append("Connection: keep-alive\r\n");
+  }
   for (const auto& [name, value] : context->headers) {
     if (IEquals(name, "host") || IEquals(name, "priority")) {
       // host 已按连接池 URL 重写；Chrome 的 HTTP/1.1 不发 priority 头。
       continue;
     }
-    message.append(name).append(": ").append(value).append("\r\n");
+    if (browser_headers) {
+      AppendHttp1HeaderName(&message, name);
+    } else {
+      message.append(name);
+    }
+    message.append(": ").append(value).append("\r\n");
   }
   if (needs_content_length) {
     char buffer[24];
     const auto result =
         std::to_chars(buffer, buffer + sizeof(buffer), request.body.size());
-    message.append("content-length: ").append(buffer, result.ptr).append("\r\n");
+    message.append(browser_headers ? "Content-Length: " : "content-length: ")
+        .append(buffer, result.ptr)
+        .append("\r\n");
   }
   if (needs_proxy_connection) {
     message.append("proxy-connection: keep-alive\r\n");
@@ -1030,13 +1158,34 @@ void NetworkService::Impl::StartHttp1(
   message.append("\r\n").append(request.body);
 
   context->response.protocol = "http/1.1";
-  context->http1 = std::make_unique<Http1Parser>(
+  context->http1 = AcquireParser(
       request.method == HttpMethod::kHead ||
       (!request.method_string.empty() &&
        IEquals(request.method_string, "head")));
   if (!context->client->WriteOwned(std::move(message))) {
     FinishError(context, "发送 HTTP/1.1 请求失败", false, false);
   }
+}
+
+std::unique_ptr<Http1Parser> NetworkService::Impl::AcquireParser(
+    bool expect_no_body) {
+  if (!parser_pool.empty()) {
+    std::unique_ptr<Http1Parser> parser = std::move(parser_pool.back());
+    parser_pool.pop_back();
+    parser->Reset(expect_no_body);
+    return parser;
+  }
+  return std::make_unique<Http1Parser>(expect_no_body);
+}
+
+void NetworkService::Impl::ReleaseParser(std::unique_ptr<Http1Parser> parser) {
+  if (parser == nullptr) {
+    return;
+  }
+  if (parser_pool.size() >= kMaxParserPool) {
+    return;  // 超出上限直接析构，避免池无限增长
+  }
+  parser_pool.push_back(std::move(parser));
 }
 
 void NetworkService::Impl::StartHttp2(
@@ -1215,6 +1364,7 @@ void NetworkService::Impl::AbandonH2Placeholder(
     }
     pending->h2_entry.reset();
     pending->client.reset();
+    ReleaseParser(std::move(pending->http1));
     pending->http1.reset();
     pending->h2_stream = 0;
     pending->phase = RequestContext::Phase::kConnecting;
@@ -1344,9 +1494,13 @@ void NetworkService::Impl::OnData(
 
   const bool decoding =
       context->decoder != nullptr && context->decoder->active();
-  const bool direct = !context->request.onprogress && !decoding;
+  // discard_body：直接让 llhttp 丢掉 body，不写 response.body、也不经过 temp。
+  const bool discard_body = context->request.discard_body;
+  const bool direct =
+      !discard_body && !context->request.onprogress && !decoding;
   std::string temp;
-  std::string* target = direct ? &context->response.body : &temp;
+  std::string* target =
+      discard_body ? nullptr : (direct ? &context->response.body : &temp);
   if (!context->http1->Feed(std::string_view(data, size), target)) {
     FinishError(context, "HTTP/1.1 响应解析失败: " + context->http1->error(),
                 false, false);
@@ -1410,15 +1564,18 @@ void NetworkService::Impl::OnResponseHead(
   }
 
   context->headers_delivered = true;
+  const bool discard_only =
+      context->request.discard_body && !context->request.onprogress;
   // 提前按 Content-Length 预留响应体，避免大响应反复扩容。
-  if (context->http1 != nullptr && context->request.decompress) {
+  if (context->http1 != nullptr && context->request.decompress &&
+      !discard_only) {
     const uint64_t length = context->http1->head().ContentLength();
     if (length != std::numeric_limits<uint64_t>::max() &&
         length <= (64u << 20)) {
       context->response.body.reserve(static_cast<size_t>(length));
     }
   }
-  if (context->request.decompress) {
+  if (context->request.decompress && !discard_only) {
     context->decoder = std::make_unique<ContentDecoder>();
     const std::string* encoding =
         FindHeader(context->start_info.headers, "content-encoding");
@@ -1493,6 +1650,9 @@ bool NetworkService::Impl::MaybeFollowRedirect(
 void NetworkService::Impl::ProcessBody(
     const std::shared_ptr<RequestContext>& context,
     std::string chunk) {
+  if (context->request.discard_body && !context->request.onprogress) {
+    return;  // 只需要状态码/头部：不缓冲、不解压、不复制
+  }
   std::string decoded;
   if (context->decoder != nullptr && context->decoder->active()) {
     std::string error;
@@ -1509,6 +1669,9 @@ void NetworkService::Impl::ProcessBody(
   }
   if (context->request.onprogress) {
     context->request.onprogress(decoded.data(), decoded.size());
+  }
+  if (context->request.discard_body) {
+    return;  // 已流式回调，不落 response.body
   }
   if (context->response.body.empty()) {
     context->response.body = std::move(decoded);
@@ -1690,6 +1853,7 @@ void NetworkService::Impl::OnClosed(
       context->client.reset();
       context->h2_entry.reset();
       context->h2_stream = 0;
+      ReleaseParser(std::move(context->http1));
       context->http1.reset();
       StartAttempt(context);
     });
@@ -1711,6 +1875,7 @@ void NetworkService::Impl::OnClosed(
       context->client.reset();
       context->h2_entry.reset();
       context->h2_stream = 0;
+      ReleaseParser(std::move(context->http1));
       context->http1.reset();
       context->reused_connection = false;
       context->transport_closed = false;
@@ -1779,6 +1944,7 @@ void NetworkService::Impl::RemoveContext(
   context->client.reset();
   context->h2_entry.reset();
   context->h2_stream = 0;
+  ReleaseParser(std::move(context->http1));
   context->http1.reset();
 }
 
@@ -1809,23 +1975,66 @@ void NetworkService::Stop() {
 }
 
 bool NetworkService::IsRunning() const {
-  return impl_->thread.IsRunning();
+  if (!impl_->thread.IsRunning()) {
+    return false;
+  }
+  for (const auto& shard : impl_->shards) {
+    if (!shard->IsRunning()) {
+      return false;
+    }
+  }
+  return true;
 }
 
 NetworkService::RequestId NetworkService::Send(HttpRequest request) {
+  const size_t shard_count = impl_->shards.size();
+  if (shard_count != 0) {
+    const size_t index = OriginHash(request.url) % shard_count;
+    const RequestId local = impl_->shards[index]->Send(std::move(request));
+    if (local == 0) {
+      return 0;
+    }
+    return (static_cast<RequestId>(index + 1) << 56) | (local & kShardIdMask);
+  }
   return impl_->Send(std::move(request));
 }
 
 bool NetworkService::Cancel(RequestId id) {
+  if (!impl_->shards.empty()) {
+    const uint64_t tag = id >> 56;
+    if (tag != 0 && tag <= impl_->shards.size()) {
+      return impl_->shards[tag - 1]->Cancel(id & kShardIdMask);
+    }
+  }
   return impl_->Cancel(id);
 }
 
 void NetworkService::PostTask(Task task) {
+  if (!impl_->shards.empty()) {
+    impl_->shards.front()->PostTask(std::move(task));
+    return;
+  }
   impl_->thread.PostTask(std::move(task));
 }
 
 void NetworkService::SetReuseConnections(bool enabled) {
   impl_->reuse_connections.store(enabled, std::memory_order_relaxed);
+  for (auto& shard : impl_->shards) {
+    shard->SetReuseConnections(enabled);
+  }
+}
+
+void NetworkService::SetNetworkThreads(int count) {
+  if (count < 1) {
+    count = 1;
+  } else if (count > 16) {
+    count = 16;
+  }
+  impl_->network_threads = count;
+}
+
+int NetworkService::network_threads() const {
+  return impl_->network_threads;
 }
 
 bool NetworkService::RegisterBrowserProfile(
@@ -1834,12 +2043,28 @@ bool NetworkService::RegisterBrowserProfile(
     const H2Fingerprint& h2,
     std::string user_agent,
     std::vector<std::pair<std::string, std::string>> headers) {
-  return impl_->RegisterBrowserProfile(
-      std::move(name), tls, h2, std::move(user_agent), std::move(headers));
+  bool ok = impl_->RegisterBrowserProfile(name, tls, h2, user_agent, headers);
+  for (auto& shard : impl_->shards) {
+    ok = shard->RegisterBrowserProfile(name, tls, h2, user_agent, headers) && ok;
+  }
+  // Start() 之后才创建分片时重放（分片已存在时 EnsureShards 不会再创建）。
+  impl_->profile_registrations.push_back(
+      [name, tls, h2, user_agent, headers](NetworkService& service) {
+        service.RegisterBrowserProfile(name, tls, h2, user_agent, headers);
+      });
+  return ok;
 }
 
 bool NetworkService::IsOnServiceThread() const {
-  return impl_->thread.IsCurrentThread();
+  if (impl_->thread.IsCurrentThread()) {
+    return true;
+  }
+  for (const auto& shard : impl_->shards) {
+    if (shard->IsOnServiceThread()) {
+      return true;
+    }
+  }
+  return false;
 }
 
 NetworkService::Stats NetworkService::GetStats() const {
@@ -1857,6 +2082,23 @@ NetworkService::Stats NetworkService::GetStats() const {
       impl_->h1_created_count.load(std::memory_order_relaxed);
   stats.h1_connections_reused =
       impl_->h1_reused_count.load(std::memory_order_relaxed);
+  stats.tls_handshakes =
+      impl_->tls_handshake_count.load(std::memory_order_relaxed);
+  stats.tls_resumed = impl_->tls_resumed_count.load(std::memory_order_relaxed);
+  for (const auto& shard : impl_->shards) {
+    const Stats child = shard->GetStats();
+    stats.started += child.started;
+    stats.succeeded += child.succeeded;
+    stats.failed += child.failed;
+    stats.timed_out += child.timed_out;
+    stats.aborted += child.aborted;
+    stats.h2_connections_created += child.h2_connections_created;
+    stats.h2_connections_reused += child.h2_connections_reused;
+    stats.h1_connections_created += child.h1_connections_created;
+    stats.h1_connections_reused += child.h1_connections_reused;
+    stats.tls_handshakes += child.tls_handshakes;
+    stats.tls_resumed += child.tls_resumed;
+  }
   return stats;
 }
 

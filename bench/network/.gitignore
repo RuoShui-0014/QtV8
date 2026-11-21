@@ -1,2 +1,10 @@
 build/
 .xmake/
+*.bin
+cert.pfx
+key.pem
+cert.pem
+*.port
+*.err
+*_http1.json
+

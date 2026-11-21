@@ -16,7 +16,7 @@ size_t WriteSink(char* /*data*/, size_t size, size_t count, void* /*user*/) {
   return size * count;
 }
 
-void Configure(CURL* handle, const std::string& url) {
+void Configure(CURL* handle, const std::string& url, bool no_reuse) {
   curl_easy_setopt(handle, CURLOPT_URL, url.c_str());
   curl_easy_setopt(handle, CURLOPT_WRITEFUNCTION, WriteSink);
   curl_easy_setopt(handle, CURLOPT_NOSIGNAL, 1L);
@@ -24,6 +24,13 @@ void Configure(CURL* handle, const std::string& url) {
   curl_easy_setopt(handle, CURLOPT_TCP_NODELAY, 1L);
   curl_easy_setopt(handle, CURLOPT_TIMEOUT_MS, 20000L);
   curl_easy_setopt(handle, CURLOPT_CONNECTTIMEOUT_MS, 5000L);
+  // 自签证书的本地 HTTPS 基准：关闭校验。
+  curl_easy_setopt(handle, CURLOPT_SSL_VERIFYPEER, 0L);
+  curl_easy_setopt(handle, CURLOPT_SSL_VERIFYHOST, 0L);
+  if (no_reuse) {
+    curl_easy_setopt(handle, CURLOPT_FORBID_REUSE, 1L);
+    curl_easy_setopt(handle, CURLOPT_FRESH_CONNECT, 1L);
+  }
 }
 
 bool Perform(CURL* handle) {
@@ -63,7 +70,7 @@ int main(int argc, char** argv) {
         ready.fetch_add(1);
         return;
       }
-      Configure(handle, options.url);
+      Configure(handle, options.url, options.no_reuse != 0);
       for (int i = 0; i < options.warmup; ++i) {
         Perform(handle);
       }

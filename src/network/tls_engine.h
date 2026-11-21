@@ -27,6 +27,9 @@ struct TlsEngineOptions {
   std::vector<std::string> alpn_override;
   bool enable_keylog{false};
   std::string keylog_file;
+  // 客户端 TLS 会话缓存（TLS 1.2 session id / TLS 1.3 ticket）：新连接命中
+  // 会话时走 resumption，省去完整握手。默认开启。
+  bool enable_session_cache{true};
 };
 
 // ===========================================================================
@@ -75,6 +78,8 @@ class TlsEngine {
 
   [[nodiscard]] bool handshake_done() const;
   [[nodiscard]] const std::string& alpn() const;
+  // 本次握手是否复用了缓存会话（TLS 1.2 session id / TLS 1.3 PSK）。
+  [[nodiscard]] bool session_reused() const;
   [[nodiscard]] const std::string& tls_version() const;
   // 实际发出的 ClientHello 字节（最多 32 KiB）。
   [[nodiscard]] const std::string& client_hello() const;

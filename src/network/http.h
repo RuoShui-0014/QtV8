@@ -11,6 +11,12 @@
 
 namespace net {
 
+// 内置默认 User-Agent。HttpRequest::user_agent 为空时发送时使用，避免每个
+// 请求对象构造时都分配一份长字符串。
+inline constexpr std::string_view kDefaultUserAgent =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36";
+
 // ===========================================================================
 // 回调类型别名 (XMLHttpRequest 风格)
 // ===========================================================================
@@ -175,9 +181,9 @@ struct HttpRequest {
   // 代理：http://[user:pass@]host:port 或 socks5://[user:pass@]host:port。
   // 空表示直连；https 代理暂不支持。
   std::string proxy;
-  std::string user_agent{
-      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-      "(KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36"};
+  // 自定义 UA；为空时发送内置默认 UA（send_default_user_agent=false 可完全不发）。
+  std::string user_agent;
+  bool send_default_user_agent{true};
 
   // TLS 指纹配置
   int32_t tls_fingerprint_id{0};  // 0=默认, 1=Chrome, 2=Firefox, 3=Safari
@@ -199,6 +205,11 @@ struct HttpRequest {
   bool enable_http2{true};
   // 是否解码 gzip/deflate 响应体。
   bool decompress{true};
+  // 只关心状态码/头部时丢弃响应体：不缓冲、不复制；若同时设置了
+  // onprogress，则仍然流式回调但不落进 response.body。
+  bool discard_body{false};
+  // 允许 TLS 会话恢复（TLS 1.2 session id / TLS 1.3 ticket）。默认开启。
+  bool enable_tls_session_cache{true};
   // 是否自动填充浏览器默认请求头（默认在 browser_profile 非空时开启）。
   bool browser_headers{true};
 

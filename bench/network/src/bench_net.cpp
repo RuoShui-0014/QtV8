@@ -14,7 +14,10 @@
 
 namespace {
 
-net::HttpRequest MakeRequest(const std::string& url, int timeout_ms) {
+std::vector<std::string> g_urls;
+
+net::HttpRequest MakeRequest(const std::string& url, int timeout_ms, bool discard,
+                             bool tls_session) {
   net::HttpRequest request;
   request.method = net::HttpMethod::kGet;
   request.url = url;
@@ -23,6 +26,9 @@ net::HttpRequest MakeRequest(const std::string& url, int timeout_ms) {
   request.browser_profile = "none";
   request.http_version = 1;
   request.user_agent.clear();
+  request.send_default_user_agent = false;
+  request.discard_body = discard;
+  request.enable_tls_session_cache = tls_session;
   return request;
 }
 
@@ -37,11 +43,32 @@ int main(int argc, char** argv) {
   }
 
   net::NetworkService service;
+  service.SetNetworkThreads(BenchArgInt(argc, argv, "net-threads", 1));
+  service.SetReuseConnections(options.no_reuse == 0);
   if (!service.Start()) {
     std::fprintf(stderr, "network service start failed\n");
     return 1;
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+  const std::string urls_arg = BenchArgStr(argc, argv, "urls", "");
+  if (!urls_arg.empty()) {
+    size_t start = 0;
+    while (start <= urls_arg.size()) {
+      const size_t comma = urls_arg.find(',', start);
+      const size_t end = comma == std::string::npos ? urls_arg.size() : comma;
+      if (end > start) {
+        g_urls.push_back(urls_arg.substr(start, end - start));
+      }
+      if (comma == std::string::npos) {
+        break;
+      }
+      start = comma + 1;
+    }
+  }
+  if (g_urls.empty()) {
+    g_urls.push_back(options.url);
+  }
 
   // 可选：测量 PostTask 往返（生产线程 -> 网络线程）的固定开销。
   const int post_count = BenchArgInt(argc, argv, "post", 0);
@@ -65,12 +92,16 @@ int main(int argc, char** argv) {
   }
 
   // 预热：建立连接并让 DNS 缓存生效。
-  for (int i = 0; i < options.warmup; ++i) {
-    net::HttpResponse response = service.Execute(MakeRequest(options.url, options.timeout));
-    if (!response.success) {
-      std::fprintf(stderr, "warmup failed: %s\n", response.error_message.c_str());
-      service.Stop();
-      return 1;
+  for (const std::string& url : g_urls) {
+    for (int i = 0; i < options.warmup; ++i) {
+      net::HttpResponse response =
+          service.Execute(MakeRequest(url, options.timeout, options.discard != 0,
+                                      options.tls_session != 0));
+      if (!response.success) {
+        std::fprintf(stderr, "warmup failed: %s\n", response.error_message.c_str());
+        service.Stop();
+        return 1;
+      }
     }
   }
 
@@ -91,7 +122,11 @@ int main(int argc, char** argv) {
       if (index >= options.requests) {
         return;
       }
-      net::HttpRequest request = MakeRequest(options.url, options.timeout);
+      const std::string& request_url =
+          g_urls[static_cast<size_t>(index) % g_urls.size()];
+      net::HttpRequest request =
+          MakeRequest(request_url, options.timeout, options.discard != 0,
+                      options.tls_session != 0);
       const uint64_t start = NowNs();
       request.onload = [&, index, start](const net::HttpResponse& response) {
         latencies[static_cast<size_t>(index)] = NowNs() - start;
@@ -169,9 +204,17 @@ int main(int argc, char** argv) {
           std::this_thread::yield();
         }
         auto& local = thread_latencies[static_cast<size_t>(t)];
+        const std::string& fixed_url =
+            g_urls[static_cast<size_t>(t) % g_urls.size()];
         for (int i = 0; i < count; ++i) {
           const uint64_t start = NowNs();
-          net::HttpResponse response = service.Execute(MakeRequest(options.url, options.timeout));
+          const std::string& request_url =
+              options.thread_affinity
+                  ? fixed_url
+                  : g_urls[static_cast<size_t>(i) % g_urls.size()];
+          net::HttpResponse response = service.Execute(
+              MakeRequest(request_url, options.timeout, options.discard != 0,
+                          options.tls_session != 0));
           local.push_back(NowNs() - start);
           if (!response.success) {
             errors.fetch_add(1, std::memory_order_relaxed);
@@ -204,10 +247,13 @@ int main(int argc, char** argv) {
   service.Stop();
   const net::NetworkService::Stats stats = service.GetStats();
   std::printf(
-      "  stats: h1_created=%llu h1_reused=%llu h2_created=%llu h2_reused=%llu\n",
+      "  stats: h1_created=%llu h1_reused=%llu h2_created=%llu h2_reused=%llu "
+      "tls_handshakes=%llu tls_resumed=%llu\n",
       static_cast<unsigned long long>(stats.h1_connections_created),
       static_cast<unsigned long long>(stats.h1_connections_reused),
       static_cast<unsigned long long>(stats.h2_connections_created),
-      static_cast<unsigned long long>(stats.h2_connections_reused));
+      static_cast<unsigned long long>(stats.h2_connections_reused),
+      static_cast<unsigned long long>(stats.tls_handshakes),
+      static_cast<unsigned long long>(stats.tls_resumed));
   return errors.load() == 0 ? 0 : 2;
 }

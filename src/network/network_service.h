@@ -46,6 +46,9 @@ class BASE_EXPORT NetworkService {
     uint64_t h2_connections_reused{0};
     uint64_t h1_connections_created{0};
     uint64_t h1_connections_reused{0};
+    // TLS 会话恢复统计（仅 https 请求）。
+    uint64_t tls_handshakes{0};
+    uint64_t tls_resumed{0};
   };
 
   NetworkService();
@@ -72,6 +75,12 @@ class BASE_EXPORT NetworkService {
   // 是否复用连接（HTTP/1.1 keep-alive + HTTP/2 多路复用）。默认开启。
   // 关闭后每个请求都会重新建连，主要用于性能对比/调试。
   void SetReuseConnections(bool enabled);
+
+  // 网络线程分片数（默认 1，范围 1..16）。需在 Start() 前设置。
+  // 请求按 origin 哈希固定到一个分片，因此同一 origin 的连接复用/顺序不变；
+  // 不同 origin 可以并行使用多个网络线程。
+  void SetNetworkThreads(int count);
+  [[nodiscard]] int network_threads() const;
 
   // 注册自定义浏览器画像（TLS + HTTP/2 指纹 + 默认头），之后可用
   // HttpRequest::browser_profile = name 选中它。内部持有指纹拷贝；

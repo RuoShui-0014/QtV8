@@ -42,6 +42,8 @@ struct TlsClientOptions {
   std::vector<std::string> alpn_override;
   bool enable_keylog{false};
   std::string keylog_file;
+  // TLS 会话缓存/resumption（默认开启）。
+  bool enable_session_cache{true};
 };
 
 // ===========================================================================
@@ -94,6 +96,8 @@ class BASE_EXPORT TlsClient {
   [[nodiscard]] const std::string& alpn() const;
   [[nodiscard]] const std::string& tls_version() const;
   [[nodiscard]] const std::string& error() const;
+  // 本次 TLS 握手是否复用了会话（resumption）。
+  [[nodiscard]] bool tls_session_reused() const;
   // 各阶段耗时（毫秒）：DNS 解析 / TCP 连接 / TLS 握手。
   [[nodiscard]] double dns_time_ms() const;
   [[nodiscard]] double connect_time_ms() const;

@@ -36,6 +36,14 @@ target("bench_net", function ()
     add_deps("network")
 end)
 
+-- 指纹一致性：离线导出 ClientHello / h2 帧，解析真实浏览器抓包。
+target("fingerprint_test", function ()
+    set_kind("binary")
+    add_files("src/fingerprint_test.cpp")
+    add_deps("network")
+    add_packages("nghttp2")
+end)
+
 -- libcurl 客户端。
 target("bench_curl", function ()
     set_kind("binary")

@@ -48,6 +48,13 @@ Linux 上 `src/cro_network` 的 cronet 兼容层也直接使用 `NetworkService`
 | 证书压缩 | `compress_certificate=[brotli]` | 相同 |
 | HTTP/2 Akamai | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | 相同 |
 | Akamai 哈希 | `52d84b11737d980aef856699f885ca86` | 相同 |
+| HTTP/1.1 头顺序/大小写 | `Host, Connection, sec-ch-ua*, Upgrade-Insecure-Requests, User-Agent, ...` | 相同（本轮修正） |
+
+> 验证方式（2026-11）：`bench/network/fingerprint_test` 离线导出 ClientHello/h2
+> 帧；并对真实 **Edge 146（Chromium 146，落在 Chrome 131–149 目标区间）** 抓包
+> （`capture_tls.js` / `capture_h2.js` / `capture_http1.js`）。TLS JA4、H2 Akamai、
+> HTTP/1.1 头顺序逐项一致；UA / Client Hints 版本、`Accept-Language` 等值按画像
+> 固定，和真实浏览器的版本/区域设置不同属于预期。
 
 > JA4_c 的确定方式：`sha256(排序后扩展(去掉 SNI/ALPN) + "_" + 按线上顺序的 sigalgs)`
 > 取前 12 位；用 Chrome 150 的公开 JA4 `…_806a8c22fdea` 反推出 Chrome 150+
@@ -91,7 +98,7 @@ Firefox/Safari 画像用于「非 Chrome」场景，**不等于**真实浏览器
 
 | 客户端 | 1 线程 | 4 线程 | 8 线程 |
 |--------|-------:|-------:|-------:|
-| NetworkService（同步 Execute） | 25.1k req/s | 51.0k req/s | 52.3k req/s |
+| NetworkService（同步 Execute） | 29.9k req/s | 50.1k req/s | 52.4k req/s |
 | **NetworkService（异步，inflight=32）** | **58.8k req/s** | — | — |
 | libcurl 8.21（easy，连接复用） | 30.7k req/s | 65.5k req/s | 66.4k req/s |
 | cpp-httplib 0.53 | 32.3k req/s | 64.6k req/s | 65.2k req/s |
@@ -107,7 +114,7 @@ Firefox/Safari 画像用于「非 Chrome」场景，**不等于**真实浏览器
 
 ### 3.3 解读
 
-* 同步 `Execute` 每次请求有「生产者→网络线程」和「网络线程→生产者」两次跨线程唤醒（空任务往返实测约 3 µs），单线程比纯单线程库低约 20%；多线程受单个网络线程处理能力限制，约 52k req/s。
+* 同步 `Execute` 每次请求有「生产者→网络线程」和「网络线程→生产者」两次跨线程唤醒（空任务往返约 3 µs）；自适应自旋后单线程已接近 libcurl/cpp-httplib（29.9k vs 30.7k/32.3k），多线程受单个网络线程处理能力限制，约 50k req/s。
 * 异步在途模式（XHR 实际走的路径）单线程 58.8k req/s，高于 libcurl / cpp-httplib 单线程，接近它们 4–8 线程的水平。
 * 64 KiB 响应下同步路径需要把 body 收进 `HttpResponse`，约 600 MB/s；异步 2.5 GB/s，与 libcurl 4 线程持平，超过 cpp-httplib。
 * 高吞吐场景请使用异步 `Send`；`Execute` 更适合低并发、简单同步逻辑。
@@ -118,6 +125,15 @@ Firefox/Safari 画像用于「非 Chrome」场景，**不等于**真实浏览器
 * 请求超时从「每请求一个 uv timer」改为 10 ms 统一 tick + 最小堆：去掉每请求两次定时器队列操作，同步吞吐约 +4%。
 * HTTP/1.1 请求序列化不再构造中间 header vector、不再为每个头名做 `LowerAscii` 临时字符串，约 +4%。
 * 新增 `HttpRequest::onload_owned`（可移动回调）：`Execute` 不再复制响应体，64 KiB 同步 490 → 601 MB/s。
+* 新增 `HttpRequest::discard_body`：只关心状态码/头部时跳过 body 缓冲，64 KiB 同步 601 MB/s → ~1 GB/s。
+* 默认 UA 改为发送时填充（`kDefaultUserAgent`），省掉每个 `HttpRequest` 构造时的长字符串分配；`send_default_user_agent=false` 可完全不发。
+* TLS 会话恢复（TLS 1.2 session id / TLS 1.3 ticket）默认开启：本地 TLS1.2「每请求新建连接」场景 **942 → 1906 req/s**（avg 1.06 → 0.52 ms），超过 libcurl 的 1045 req/s；`HttpRequest::enable_tls_session_cache` 可关闭，`GetStats().tls_handshakes/tls_resumed` 可观测。
+* 同步等待改为自适应自旋（5–40 µs，按上次实际等待收敛）：单线程 25.1k → **29.9k req/s**，p50 37 → 30 µs；高延迟网络下会自动退回短自旋，避免空转。
+* `PoolKey` 不再生成临时小写字符串、端口用 `to_chars`，减少每请求分配。
+* `RequestContext` 池化评估后未采用：外层 `make_shared` 只占每请求开销很小一部分，而 `Send` 在调用线程分配、需要跨线程 freelist 锁，收益不抵同步成本。
+* TLS 1.3 0-RTT 未启用（有重放风险，且需要服务端支持）；会话恢复已覆盖主要握手收益。
+* `Http1Parser` 对象池（保留 header vector 容量）：减少每请求 new/delete。
+* 新增多网络线程分片 `SetNetworkThreads(N)`（默认 1，Start 前设置）：按 origin 哈希固定分片；4 origin + 8 分片时异步 55k → 120k req/s，同步固定 origin 78k。
 * （前一轮）ALPN 协商为 http/1.1 时清理 h2 占位条目：修复同源第二次请求永久排队。
 
 ## 3.5 代理
@@ -279,6 +295,12 @@ request.browser_profile = "my_chrome";
 
 * **扩展顺序**：BoringSSL 只暴露"随机排列"，不能指定顺序、不能添加自定义扩展；
   实测 GREASE 扩展位于首尾、中间洗牌，与 Chrome 的位置一致（顺序本身每连接随机）。
+* **HTTP/1.1 头名大小写**：Chrome 在 h1 上用 Title-Case（`Host`/`User-Agent`/
+  `Sec-Fetch-*`），但 `sec-ch-ua*` 保持小写；h2 全部小写。本模块已按此输出
+  （`AppendHttp1HeaderName`），此前统一小写是错的。
+* **HTTP/1.1 `Connection: keep-alive`**：浏览器会发，h1 序列化时补上（h2 禁止）。
+* **`Upgrade-Insecure-Requests`**：Chrome 在 http/https 下都会发；此前 http 下被
+  跳过，已修正。
 * **ML-DSA sigalgs**：`SSL_CTX_set_verify_algorithm_prefs` 拒绝 0x0904/0905/0906，
   因此 Chrome 150+ 的 JA4_c 无法复现。
 * **padding（0x0015）**：由 BoringSSL 内部条件决定，Chrome 131+ 实测也不发送。

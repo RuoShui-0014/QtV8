@@ -38,6 +38,12 @@ namespace net {
 
 namespace atomic_wait_detail {
 
+// 同步 Execute 等待响应前的自适应自旋区间：热路径（本地/低延迟服务）用较长
+// 自旋避开一次「阻塞→唤醒」；一旦发现本次响应比自旋慢，就把下一请求的自旋
+// 降下来，避免在真实高延迟网络上空转 CPU。用 bench/network 同步模式 A/B 过。
+inline constexpr int kWaitSpinMaxMicros = 40;
+inline constexpr int kWaitSpinMinMicros = 5;
+
 inline void CpuRelax() {
 #if defined(_MSC_VER)
   _mm_pause();
@@ -55,31 +61,56 @@ inline bool WaitForAtomicFlag(std::atomic<uint32_t>* flag,
                               uint32_t expected,
                               int timeout_ms) {
 #if defined(_WIN32)
-  // 先在调用线程自旋一小段时间：同步 Execute 的响应通常在几微秒内到达，
-  // 避免一次「阻塞→唤醒」的上下文切换。
+  // 先在调用线程自旋一小段时间：同步 Execute 的响应通常在几十微秒内到达，
+  // 避免一次「阻塞→唤醒」的上下文切换。自旋时长按上次结果自适应。
+  static thread_local int spin_micros =
+      atomic_wait_detail::kWaitSpinMaxMicros;
   const auto spin_deadline =
-      std::chrono::steady_clock::now() + std::chrono::microseconds(5);
+      std::chrono::steady_clock::now() +
+      std::chrono::microseconds(spin_micros);
   while (std::chrono::steady_clock::now() < spin_deadline) {
     if (flag->load(std::memory_order_acquire) != expected) {
+      if (spin_micros < atomic_wait_detail::kWaitSpinMaxMicros) {
+        spin_micros += 5;
+      }
       return true;
     }
     atomic_wait_detail::CpuRelax();
   }
   if (flag->load(std::memory_order_acquire) != expected) {
+    if (spin_micros < atomic_wait_detail::kWaitSpinMaxMicros) {
+      spin_micros += 5;
+    }
     return true;
   }
+  const auto blocked_at = std::chrono::steady_clock::now();
   const ULONGLONG start = GetTickCount64();
   const ULONGLONG deadline =
       timeout_ms > 0 ? start + static_cast<ULONGLONG>(timeout_ms) : 0;
+  // 阻塞醒来后按实际等待时长调整下次自旋：下次大概率能在自旋内拿到结果。
+  auto finish = [&](bool result) {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+                             std::chrono::steady_clock::now() - blocked_at)
+                             .count();
+    int next = static_cast<int>(elapsed) + 5;
+    if (next < atomic_wait_detail::kWaitSpinMinMicros) {
+      next = atomic_wait_detail::kWaitSpinMinMicros;
+    }
+    if (next > atomic_wait_detail::kWaitSpinMaxMicros) {
+      next = atomic_wait_detail::kWaitSpinMaxMicros;
+    }
+    spin_micros = next;
+    return result;
+  };
   for (;;) {
     if (flag->load(std::memory_order_acquire) != expected) {
-      return true;
+      return finish(true);
     }
     DWORD remaining = INFINITE;
     if (deadline != 0) {
       const ULONGLONG now = GetTickCount64();
       if (now >= deadline) {
-        return flag->load(std::memory_order_acquire) != expected;
+        return finish(flag->load(std::memory_order_acquire) != expected);
       }
       remaining = static_cast<DWORD>(deadline - now);
     }

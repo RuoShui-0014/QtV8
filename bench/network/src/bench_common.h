@@ -17,6 +17,10 @@ struct BenchOptions {
   int warmup{200};
   int body{2};
   int timeout{20000};
+  int discard{0};
+  int thread_affinity{0};
+  int no_reuse{0};
+  int tls_session{1};
 };
 
 struct HttpUrlParts {
@@ -84,6 +88,12 @@ inline BenchOptions ParseBenchOptions(int argc, char** argv) {
   options.warmup = BenchArgInt(argc, argv, "warmup", options.warmup);
   options.body = BenchArgInt(argc, argv, "body", options.body);
   options.timeout = BenchArgInt(argc, argv, "timeout", options.timeout);
+  options.discard = BenchArgInt(argc, argv, "discard", options.discard);
+  options.thread_affinity =
+      BenchArgInt(argc, argv, "thread-affinity", options.thread_affinity);
+  options.no_reuse = BenchArgInt(argc, argv, "no-reuse", options.no_reuse);
+  options.tls_session =
+      BenchArgInt(argc, argv, "tls-session", options.tls_session);
   if (options.threads < 1) options.threads = 1;
   if (options.requests < 1) options.requests = 1;
   return options;

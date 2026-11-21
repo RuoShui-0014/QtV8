@@ -40,6 +40,13 @@ build\windows\x64\release\bench_httplib.exe --url=$url --requests=20000 --thread
 `bench_net` 额外选项：
 
 * `--inflight=N`：异步在途模式（N 个请求同时在途，HTTP/1.1 连接池自动扩容）；
+* `--urls=a,b,c`：多 origin 轮询（配合同一进程的 `--net-threads` 验证分片）；
+* `--net-threads=N`：网络线程分片数（`NetworkService::SetNetworkThreads`）；
+* `--thread-affinity=1`：同步模式下每个客户端线程固定一个 URL（避免多线程同时
+  打同一 origin 造成连接池抖动）；
+* `--discard=1`：丢弃响应体（只收状态码/头部）；
+* `--no-reuse=1`：每个请求新建连接（测 TLS 握手/会话恢复）；
+* `--tls-session=0/1`：是否启用 TLS 会话恢复（默认 1）；
 * `--timeout=ms`：请求超时（默认 20000；0 表示不超时）；
 * `--post=N`：只测 `PostTask` 生产者→网络线程的往返开销。
 
@@ -51,7 +58,7 @@ build\windows\x64\release\bench_httplib.exe --url=$url --requests=20000 --thread
 
 | 客户端 | 1 线程 | 4 线程 | 8 线程 |
 |--------|-------:|-------:|-------:|
-| NetworkService（同步 Execute） | 25.1k req/s | 51.0k req/s | 52.3k req/s |
+| NetworkService（同步 Execute） | 29.9k req/s | 50.1k req/s | 52.4k req/s |
 | **NetworkService（异步，inflight=32）** | **58.8k req/s** | — | — |
 | libcurl 8.21（easy，连接复用） | 30.7k req/s | 65.5k req/s | 66.4k req/s |
 | cpp-httplib 0.53 | 32.3k req/s | 64.6k req/s | 65.2k req/s |
@@ -72,9 +79,89 @@ build\windows\x64\release\bench_httplib.exe --url=$url --requests=20000 --thread
   cpp-httplib）低约 20%；多线程时受单个网络线程处理能力限制，停留在 ~52k。
 * **异步在途模式**（XHR 实际使用的路径）单线程即可达到 **58.8k req/s**，超过
   libcurl / cpp-httplib 的单线程，接近它们 4–8 线程的水平。
-* **大响应**：同步路径需要把 body 收进 `HttpResponse`，多一次缓冲/搬运，64 KiB
-  下约 600 MB/s；异步模式 2.5 GB/s，与 libcurl 4 线程持平，超过 cpp-httplib。
+* **大响应**：同步路径需要把 body 收进 `HttpResponse`；`--discard=1` 时跳过
+  body 缓冲，64 KiB 从 ~600 MB/s 提升到 ~1 GB/s；异步模式 2.5 GB/s，与
+  libcurl 4 线程持平，超过 cpp-httplib。
 * 高吞吐场景请用异步 `Send`；`Execute` 更适合低并发、简单同步逻辑。
+
+### 多 origin 分片（`--net-threads`）
+
+`Send` 按 `scheme://authority` 哈希把请求固定到一个分片；同一 origin 仍复用
+同一连接池。用 4 个本地服务端（4 个 origin）+ `--urls` 实测：
+
+| 场景 | 1 个网络线程 | 8 个网络线程 |
+|------|------------:|------------:|
+| 异步 inflight=32，4 origin | 55k req/s | **120k req/s** |
+| 同步 4 线程 + 每线程固定 origin | 25k（单分片约 1 个 origin） | **78k req/s** |
+
+> 同步模式若多个客户端线程轮询打同一个 origin，会同时在连接池上建/取连接，
+> 吞吐反而被压到 ~50k；这是基准的访问模式问题，用 `--thread-affinity=1` 或
+> 真实的多 origin 负载即可避免。
+
+### 指纹一致性测试（`fingerprint_test`）
+
+```powershell
+xmake build -P . -y fingerprint_test
+build\windows\x64\release\fingerprint_test.exe              # 离线导出全部画像
+build\windows\x64\release\fingerprint_test.exe --parse=hello.bin      # 解析真实 ClientHello
+build\windows\x64\release\fingerprint_test.exe --parse-h2=h2.bin      # 解析真实 h2 帧
+build\windows\x64\release\fingerprint_test.exe --http1=http://127.0.0.1:8080/
+build\windows\x64\release\fingerprint_test.exe --h2=https://127.0.0.1:8443/
+```
+
+抓真实浏览器（本机 Edge/Chrome，headless）：
+
+```powershell
+node capture_tls.js edge_hello.bin        # 输出 PORT，然后让浏览器访问该端口
+node capture_h2.js edge_h2.bin cert.pfx   # 需要自签 PFX（见 TLS 会话恢复一节）
+node capture_http1.js edge_http1.json     # 普通 HTTP 请求头顺序
+```
+
+实测（Edge 146 / Chromium 146）：
+
+| 项目 | 模拟结果 | 真实 Edge | 结论 |
+|------|----------|-----------|------|
+| TLS JA4 | `t13d1516h2_8daaf6152771_d8a2da3f94cd` | 同左 | 一致 |
+| TLS 密码套件/分组/sigalgs/ALPS/key_share | 与画像定义一致 | 同左 | 一致 |
+| HTTP/2 Akamai | `1:65536;2:0;4:6291456;6:262144\|15663105\|0\|m,a,s,p` | 同左 | 一致 |
+| HTTP/2 头顺序 | `:method,:authority,:scheme,:path,sec-ch-ua,...,priority` | 同左 | 一致 |
+| HTTP/1.1 头顺序/大小写 | `Host, Connection, sec-ch-ua*, Upgrade-Insecure-Requests, User-Agent, ...` | 同左 | 一致 |
+
+> 扩展顺序和 GREASE 值每连接随机（Chrome 也一样），因此比较 JA4/Akamai 而不是
+> 逐字节比较 ClientHello；UA / Client Hints 版本与 `Accept-Language` 是画像固定
+> 值，目标浏览器版本/区域不同时会有预期差异。真实浏览器访问 IP 字面量时不发
+> SNI（本客户端同样如此），JA4 扩展计数会少一个，属正常行为。
+
+
+
+本地 HTTPS 服务端（`tls_server.js`，Node + 自签 PFX，TLS 1.2，200 请求、每请求
+新建连接）：
+
+| 客户端/配置 | req/s | avg | p50 |
+|-------------|------:|----:|----:|
+| NetworkService，`--tls-session=0`（全握手） | 942 | 1.060 ms | 1.046 ms |
+| NetworkService，`--tls-session=1`（恢复） | **1906** | **0.524 ms** | **0.529 ms** |
+| libcurl 8.21（`FRESH_CONNECT`，自带会话缓存） | 1045 | 0.956 ms | 0.660 ms |
+
+真实网络（baidu，TLS 1.3，6 次建连）：`--tls-session=1` 统计
+`tls_handshakes=1 tls_resumed=6`，即只有第一次完整握手。真实站点 RTT 主导，
+恢复带来的总耗时差异不明显；本地 TLS1.2 基准能看到约 2× 提升。
+
+生成自签证书（PowerShell，仅本机测试用）：
+
+```powershell
+$cert = New-SelfSignedCertificate -DnsName localhost,127.0.0.1 `
+    -CertStoreLocation Cert:\CurrentUser\My -NotAfter (Get-Date).AddYears(1)
+$pwd = ConvertTo-SecureString -String benchpass -Force -AsPlainText
+Export-PfxCertificate -Cert $cert -FilePath cert.pfx -Password $pwd
+```
+
+然后 `node tls_server.js`，用其输出的端口跑 `bench_net --url=https://127.0.0.1:<port>/ --no-reuse=1`。
+
+> 注意：Node 的本地 TLS 1.3 服务端在“响应后立刻断开”的模式下没有给客户端留下
+> 可恢复的 ticket；TLS 1.3 的 resumption 用真实站点验证（上面 baidu 用例）。
+> `tls_server.js` 默认限制 TLS1.2 以保证本地结果可复现。
+
 
 ## 本轮针对性能的修改
 
@@ -84,6 +171,12 @@ build\windows\x64\release\bench_httplib.exe --url=$url --requests=20000 --thread
 | 每请求 uv timer → 10ms 统一 tick + 最小堆 | 去掉每请求两次定时器队列操作；同步吞吐约 +4% |
 | HTTP/1.1 请求序列化：去掉中间 header vector、每个头名的 `LowerAscii` 临时串 | 同步吞吐约 +4% |
 | `HttpRequest::onload_owned`（可移动回调） | `Execute` 不再复制响应体；64 KiB 同步 490 → 601 MB/s |
+| `HttpRequest::discard_body` | 64 KiB 同步 601 MB/s → ~1 GB/s（不缓冲 body） |
+| `Http1Parser` 对象池 + 保留 header vector 容量 | 减少每请求 new/delete（吞吐在噪声内） |
+| 多网络线程分片 `SetNetworkThreads(N)` | 4 origin + 8 线程：异步 55k → 120k req/s；同步固定 origin 78k |
+| 自适应自旋（5–40 µs，按上次等待收敛） | 同步单线程 25.1k → 29.9k req/s（p50 37 → 30 µs），4/8 线程持平 |
+| PoolKey 免临时小写串、端口 `to_chars` | 减少每请求分配（吞吐在噪声内） |
+| TLS 会话恢复（TLS1.2/1.3） | 本地 TLS1.2 每请求新建连接：942 → 1906 req/s（avg 1.06 → 0.52 ms） |
 | （前一轮）ALPN 协商为 http/1.1 时清理 h2 占位条目 | 修复第二次请求永久排队（baidu 场景 >14s → 77ms） |
 
 > 数据随机器/系统负载波动约 ±10%，对比时请在同一时段、同一服务端上交替运行。
