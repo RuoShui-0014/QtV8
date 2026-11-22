@@ -15,6 +15,7 @@
 namespace {
 
 std::vector<std::string> g_urls;
+int g_http_version = 1;
 
 net::HttpRequest MakeRequest(const std::string& url, int timeout_ms, bool discard,
                              bool tls_session) {
@@ -24,7 +25,7 @@ net::HttpRequest MakeRequest(const std::string& url, int timeout_ms, bool discar
   request.timeout_ms = timeout_ms;
   // 关闭浏览器画像，避免 Chrome 默认请求头干扰纯传输性能对比。
   request.browser_profile = "none";
-  request.http_version = 1;
+  request.http_version = g_http_version;
   request.user_agent.clear();
   request.send_default_user_agent = false;
   request.discard_body = discard;
@@ -36,6 +37,7 @@ net::HttpRequest MakeRequest(const std::string& url, int timeout_ms, bool discar
 
 int main(int argc, char** argv) {
   const BenchOptions options = ParseBenchOptions(argc, argv);
+  g_http_version = BenchArgInt(argc, argv, "http-version", 1);
   const net::Url parsed = net::url_utils::Parse(options.url);
   if (parsed.host.empty()) {
     std::fprintf(stderr, "invalid url: %s\n", options.url.c_str());

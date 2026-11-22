@@ -47,6 +47,7 @@ build\windows\x64\release\bench_httplib.exe --url=$url --requests=20000 --thread
 * `--discard=1`：丢弃响应体（只收状态码/头部）；
 * `--no-reuse=1`：每个请求新建连接（测 TLS 握手/会话恢复）；
 * `--tls-session=0/1`：是否启用 TLS 会话恢复（默认 1）；
+* `--http-version=3`：走 HTTP/3（QUIC，配合 aioquic 本地服务端）；
 * `--timeout=ms`：请求超时（默认 20000；0 表示不超时）；
 * `--post=N`：只测 `PostTask` 生产者→网络线程的往返开销。
 
@@ -71,6 +72,24 @@ build\windows\x64\release\bench_httplib.exe --url=$url --requests=20000 --thread
 | **NetworkService（异步，inflight=32）** | **40.2k req/s / 2514 MB/s** | — |
 | libcurl 8.21 | 20.6k req/s / 1288 MB/s | 41.3k req/s / 2579 MB/s |
 | cpp-httplib 0.53 | 17.0k req/s / 1062 MB/s | 36.4k req/s / 2278 MB/s |
+
+### HTTP/3 小响应（aioquic loopback，5000 请求）
+
+服务端为单进程 aioquic（Python），结果受服务端 CPU 限制，主要用于客户端回归。
+3000 请求时服务端 CPU 约 360ms、客户端约 140ms；4 MiB 响应客户端 CPU 约
+78ms，服务端 CPU 约 641ms、墙钟约 5s，瓶颈同样在 Python 服务端。
+
+| 配置 | 优化前 | 优化后 |
+|------|-------:|-------:|
+| `--http-version=3 --inflight=64` | 2.48k req/s | **3.84k req/s** |
+| `--http-version=3 --inflight=128` | 请求上限 64，无法稳定运行 | **3.85k req/s** |
+
+本轮 QUIC 优化：
+
+- 发送路径去掉 `OnPacketsOut -> SendOutgoing -> UdpSend` 的两次 `std::string` 拷贝；
+- H3 请求头从「每个头 3 个 string」改为单一 `header_buf + span`，大幅减少小分配；
+- QUIC 并发上限从 active+waiting=64 改为 active=256 / waiting=1024，`inflight=128` 不再卡死；
+- `RequestState` 池化：完成/取消的请求复用状态与 `header_buf` 容量，减少每请求 new/delete。
 
 ### 解读
 

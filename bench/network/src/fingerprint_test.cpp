@@ -342,6 +342,7 @@ int main(int argc, char** argv) {
   bool h3_no_reuse = false;
   bool h3_session = false;
   bool h3_migrate = false;
+  bool h3_quiet = false;
   bool h3_mixed = false;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
@@ -365,6 +366,8 @@ int main(int argc, char** argv) {
       h3_session = true;
     } else if (arg == "--h3-migrate") {
       h3_migrate = true;
+    } else if (arg == "--h3-quiet") {
+      h3_quiet = true;
     } else if (arg.rfind("--h3-proxy=", 0) == 0) {
       h3_proxy = arg.substr(11);
     } else if (arg.rfind("--h3=", 0) == 0) {
@@ -479,6 +482,9 @@ int main(int argc, char** argv) {
                  : 2;
     }
     bool all_ok = true;
+    int ok_count = 0;
+    double sum_total_ms = 0.0;
+    const auto loop_start = std::chrono::steady_clock::now();
     for (int i = 0; i < h3_repeat; ++i) {
       net::HttpRequest request;
       request.url = h3_url;
@@ -489,16 +495,33 @@ int main(int argc, char** argv) {
       request.enable_quic_migration = h3_migrate;
       request.timeout_ms = 15000;
       const net::HttpResponse response = service.Execute(std::move(request));
-      std::printf(
-          "[h3#%d] success=%d status=%d protocol=%s alpn=%s body=%zu "
-          "connect_ms=%.2f total_ms=%.2f error=%s\n",
-          i, response.success ? 1 : 0, response.status_code,
-          response.protocol.c_str(), response.alpn.c_str(),
-          response.body.size(), response.connect_time_ms,
-          response.total_time_ms, response.error_message.c_str());
+      if (!h3_quiet) {
+        std::printf(
+            "[h3#%d] success=%d status=%d protocol=%s alpn=%s body=%zu "
+            "connect_ms=%.2f total_ms=%.2f error=%s\n",
+            i, response.success ? 1 : 0, response.status_code,
+            response.protocol.c_str(), response.alpn.c_str(),
+            response.body.size(), response.connect_time_ms,
+            response.total_time_ms, response.error_message.c_str());
+      }
+      if (response.success) {
+        ++ok_count;
+      }
+      sum_total_ms += response.total_time_ms;
       all_ok = all_ok && response.success;
     }
     const net::NetworkService::Stats stats = service.GetStats();
+    if (h3_quiet) {
+      const double wall_ms =
+          std::chrono::duration<double, std::milli>(
+              std::chrono::steady_clock::now() - loop_start)
+              .count();
+      std::printf(
+          "[h3-bench] requests=%d ok=%d wall_ms=%.1f sum_ms=%.1f "
+          "gap_per_req_ms=%.2f\n",
+          h3_repeat, ok_count, wall_ms, sum_total_ms,
+          (wall_ms - sum_total_ms) / std::max(1, h3_repeat));
+    }
     std::printf("[h3-stats] quic_created=%llu quic_reused=%llu\n",
                 static_cast<unsigned long long>(
                     stats.quic_connections_created),

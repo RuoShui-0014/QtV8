@@ -13,6 +13,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -126,7 +127,8 @@ TlsFingerprint MakeQuicFingerprint(const TlsFingerprint& in) {
 
 constexpr size_t kMaxUdpPayload = 64 * 1024;
 constexpr int kHandshakeTimeoutMs = 10000;
-constexpr size_t kMaxConcurrentRequests = 64;
+constexpr size_t kMaxActiveRequests = 256;
+constexpr size_t kMaxWaitingRequests = 1024;
 constexpr char kDefaultUserAgent[] =
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
     "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -154,9 +156,14 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
     bool stream_requested{false};
     lsquic_stream_t* stream{nullptr};
 
-    std::vector<std::string> header_names;
-    std::vector<std::string> header_values;
-    std::vector<std::string> header_blocks;
+    struct HeaderSpan {
+      size_t name_offset{0};
+      size_t name_length{0};
+      size_t value_offset{0};
+      size_t value_length{0};
+    };
+    std::string header_buf;
+    std::vector<HeaderSpan> header_spans;
     std::vector<lsxpack_header> header_array;
   };
 
@@ -194,6 +201,7 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
   std::deque<std::unique_ptr<RequestState>> waiting;
   std::unordered_map<RequestState*, std::unique_ptr<RequestState>> active;
   std::unordered_map<uint64_t, RequestState*> by_id;
+  std::vector<std::unique_ptr<RequestState>> free_states;
   uint64_t next_request_id{1};
   std::deque<std::string> out_datagrams;
   lsquic_stream_t* masque_stream{nullptr};
@@ -253,7 +261,8 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
         data.append(static_cast<const char*>(spec.iov[j].iov_base),
                     spec.iov[j].iov_len);
       }
-      const int result = self->SendOutgoing(data, spec.dest_sa);
+      const int result =
+          self->SendOutgoing(std::move(data), spec.dest_sa);
       if (result != 0) {
         if (self->udp_send_error == 0) {
           self->udp_send_error = result;
@@ -265,12 +274,12 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
     return sent;
   }
 
-  int UdpSendNow(const std::string& data, const sockaddr* destination) {
+  int UdpSendNow(std::string&& data, const sockaddr* destination) {
     if (udp == nullptr) {
       return UV_EBADF;
     }
     auto* send = new UdpSend();
-    send->data = data;
+    send->data = std::move(data);
     if (destination->sa_family == AF_INET6) {
       std::memcpy(&send->destination, destination, sizeof(sockaddr_in6));
     } else {
@@ -292,9 +301,9 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
     return result;
   }
 
-  int SendOutgoing(std::string data, const sockaddr* destination) {
+  int SendOutgoing(std::string&& data, const sockaddr* destination) {
     if (!conn_options.proxy_enabled) {
-      return UdpSendNow(data, destination);
+      return UdpSendNow(std::move(data), destination);
     }
     if (relay_addr_len == 0) {
       return UV_ENOTCONN;
@@ -323,7 +332,7 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
       return UV_EINVAL;
     }
     packet += data;
-    return UdpSendNow(packet,
+    return UdpSendNow(std::move(packet),
                       reinterpret_cast<const sockaddr*>(&relay_addr));
   }
 
@@ -445,17 +454,49 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
       // StartRequest 由 network task 调用，不在 lsquic 回调栈内；这里主动
       // 驱动一次 engine，确保新 stream 的 on_write 被派发。
       Process();
+      Process();
     }
     return id;
+  }
+
+  std::unique_ptr<RequestState> AcquireState() {
+    if (!free_states.empty()) {
+      std::unique_ptr<RequestState> state = std::move(free_states.back());
+      free_states.pop_back();
+      return state;
+    }
+    return std::make_unique<RequestState>();
+  }
+
+  void ReleaseState(std::unique_ptr<RequestState> state) {
+    if (state == nullptr || closing) {
+      return;
+    }
+    state->owner = nullptr;
+    state->id = 0;
+    state->options = Options{};
+    state->on_data = DataCallback{};
+    state->on_done = DoneCallback{};
+    state->headers_sent = false;
+    state->done = false;
+    state->stream_requested = false;
+    state->stream = nullptr;
+    state->header_buf.clear();
+    state->header_spans.clear();
+    state->header_array.clear();
+    if (free_states.size() < 256) {
+      free_states.push_back(std::move(state));
+    }
   }
 
   uint64_t AddRequest(Options options_in,
                       DataCallback data_cb,
                       DoneCallback done_cb) {
-    if (waiting.size() + active.size() >= kMaxConcurrentRequests) {
+    if (active.size() >= kMaxActiveRequests ||
+        waiting.size() >= kMaxWaitingRequests) {
       return 0;
     }
-    auto state = std::make_unique<RequestState>();
+    auto state = AcquireState();
     state->owner = this;
     state->id = next_request_id++;
     state->options = std::move(options_in);
@@ -1139,6 +1180,9 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
     }
     state.done = true;
     if (state.on_done) {
+      // 上层回调可能释放 QuicClient（例如重定向/失败），这里持有 Impl，
+      // 保证回调返回后 lsquic 的 OnClose/OnRead 栈仍能安全访问成员。
+      std::shared_ptr<Impl> keep_alive = shared_from_this();
       state.on_done(error, message);
     }
   }
@@ -1163,13 +1207,16 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
       return;
     }
     // 尚未创建 stream：直接从等待队列移除。
+    std::unique_ptr<RequestState> owned;
     for (auto wait_it = waiting.begin(); wait_it != waiting.end(); ++wait_it) {
       if (wait_it->get() == state) {
+        owned = std::move(*wait_it);
         waiting.erase(wait_it);
         break;
       }
     }
     by_id.erase(it);
+    ReleaseState(std::move(owned));
   }
 
   void NotifyClosed() {
@@ -1244,18 +1291,22 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
 
   // ---- 请求 ------------------------------------------------------------
   void BuildHeaders(RequestState& state) {
-    auto& names = state.header_names;
-    auto& values = state.header_values;
-    auto& blocks = state.header_blocks;
-    names.clear();
-    values.clear();
-    blocks.clear();
+    std::string& buf = state.header_buf;
+    auto& spans = state.header_spans;
+    buf.clear();
+    spans.clear();
+    buf.reserve(512);
+    spans.reserve(16);
 
-    auto add = [&blocks, &names, &values](std::string name,
-                                          std::string value) {
-      blocks.push_back(name + value);
-      names.push_back(std::move(name));
-      values.push_back(std::move(value));
+    auto add = [&buf, &spans](std::string_view name, std::string_view value) {
+      RequestState::HeaderSpan span;
+      span.name_offset = buf.size();
+      span.name_length = name.size();
+      buf.append(name);
+      span.value_offset = buf.size();
+      span.value_length = value.size();
+      buf.append(value);
+      spans.push_back(span);
     };
     const Options& options = state.options;
     const std::string authority =
@@ -1291,13 +1342,15 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
     if (!has_content_length &&
         (!options.body.empty() || options.method == "POST" ||
          options.method == "PUT" || options.method == "PATCH")) {
-      add("content-length", std::to_string(options.body.size()));
+      const std::string length = std::to_string(options.body.size());
+      add("content-length", length);
     }
-    state.header_array.resize(names.size());
-    for (size_t i = 0; i < names.size(); ++i) {
-      const size_t name_length = names[i].size();
-      lsxpack_header_set_offset2(&state.header_array[i], blocks[i].data(), 0,
-                                 name_length, name_length, values[i].size());
+    state.header_array.resize(spans.size());
+    for (size_t i = 0; i < spans.size(); ++i) {
+      const RequestState::HeaderSpan& span = spans[i];
+      lsxpack_header_set_offset2(&state.header_array[i], buf.data(),
+                                 span.name_offset, span.name_length,
+                                 span.value_offset, span.value_length);
     }
   }
 
@@ -1583,8 +1636,10 @@ struct QuicClient::Impl : std::enable_shared_from_this<Impl> {
     }
     const uint64_t id = state->id;
     self->NotifyDone(*state, 0, std::string());
+    auto owned = std::move(self->active[state]);
     self->active.erase(state);
     self->by_id.erase(id);
+    self->ReleaseState(std::move(owned));
     if (self->active.empty()) {
       self->MaybeMigrate();
     }

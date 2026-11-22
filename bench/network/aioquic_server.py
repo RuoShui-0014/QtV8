@@ -6,6 +6,7 @@ import asyncio
 import datetime
 import os
 import sys
+import time
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
@@ -140,10 +141,13 @@ class H3ServerProtocol(QuicConnectionProtocol):
             if isinstance(h3_event, DatagramReceived):
                 print("MASQUE_DGRAM", len(h3_event.data), flush=True)
                 if self._masque_stream is not None:
-                    self._http.send_datagram(
-                        self._masque_stream, h3_event.data
-                    )
-                    print("MASQUE_ECHO", len(h3_event.data), flush=True)
+                    def _echo(payload):
+                        self._quic.send_datagram_frame(
+                            b"\x00\x00" + payload[1:]
+                        )
+                        self.transmit()
+                        print("MASQUE_ECHO", len(payload), flush=True)
+                    self._loop.call_later(0.2, _echo, h3_event.data)
                 continue
             if isinstance(h3_event, HeadersReceived):
                 print("HEADERS", h3_event.stream_id, h3_event.headers, flush=True)
@@ -160,6 +164,32 @@ class H3ServerProtocol(QuicConnectionProtocol):
                 if any(k == b":path" and v == b"/hang" for k, v in h3_event.headers):
                     print("HANG", h3_event.stream_id, flush=True)
                     return
+                if any(k == b":path" and v == b"/redirect" for k, v in h3_event.headers):
+                    self._http.send_headers(
+                        stream_id=h3_event.stream_id,
+                        headers=[
+                            (b":status", b"302"),
+                            (b"location", b"/"),
+                            (b"content-length", b"0"),
+                        ],
+                        end_stream=True,
+                    )
+                    continue
+                if any(k == b":path" and v == b"/big" for k, v in h3_event.headers):
+                    payload = b"x" * (4 * 1024 * 1024)
+                    headers = [
+                        (b":status", b"200"),
+                        (b"content-type", b"application/octet-stream"),
+                        (b"content-length", str(len(payload)).encode()),
+                    ]
+                    self._http.send_headers(
+                        stream_id=h3_event.stream_id, headers=headers
+                    )
+                    self._http.send_data(
+                        stream_id=h3_event.stream_id, data=payload,
+                        end_stream=True,
+                    )
+                    continue
                 headers = [
                     (b":status", b"200"),
                     (b"content-type", b"text/plain"),

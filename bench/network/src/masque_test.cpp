@@ -72,7 +72,9 @@ int main(int argc, char** argv) {
         [&](const char* data, size_t size) {
           std::printf("[masque] datagram=%.*s\n", static_cast<int>(size),
                       data);
-          done = true;
+          if (sent) {
+            done = true;
+          }
         });
 
     const uint64_t id = client.Start(
