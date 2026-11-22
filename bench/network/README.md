@@ -133,6 +133,68 @@ node capture_http1.js edge_http1.json     # 普通 HTTP 请求头顺序
 
 
 
+### HTTP/3（QUIC）测试
+
+需要 Python 本地服务端（`pip install aioquic`）：
+
+```powershell
+python aioquic_server.py 0           # 输出 PORT
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/
+# 顺序复用：3 个请求应只握手一次
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-repeat=3
+# 强制每个请求新建连接
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-repeat=3 --h3-no-reuse
+# 新建连接时尝试 TLS 会话恢复（1-RTT；服务端拒绝会自动回退）
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-repeat=3 --h3-no-reuse --h3-session
+# 首个请求完成后切换本地 UDP 端口，验证连接迁移/NAT rebinding
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-repeat=3 --h3-migrate
+# MASQUE CONNECT-UDP 握手探针（本地 aioquic 接受 CONNECT 并回 200）
+build\windows\x64\release\masque_test.exe --proxy=127.0.0.1:<port> --target=example.com:443
+# 同一连接上的并发多路复用
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-concurrent=4
+# 单请求超时取消，验证不影响同连接上的其它请求
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-mixed
+# SOCKS5 UDP 代理（另开终端）
+python socks5_udp_proxy.py 0
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-proxy=socks5://127.0.0.1:<proxy-port>
+# 公网
+build\windows\x64\release\fingerprint_test.exe --h3=https://www.cloudflare.com/ --h3-repeat=3
+```
+
+预期：`success=1 status=200 protocol=h3 alpn=h3`。本地 aioquic 响应 `body=2`，
+Cloudflare 实测 `body≈1.3 MB`；`--h3-repeat=3` 时服务端只出现一次
+`HandshakeCompleted`，请求流 ID 为 0/4/8，客户端输出
+`[h3-stats] quic_created=1 quic_reused=2`。`--h3-concurrent=4` 输出
+`ok=4/4 quic_created=1 quic_reused=4`；`--h3-mixed` 输出
+`slow_ok=0 slow_timeout=1 fast_ok=1 quic_created=1 quic_reused=2`。
+加 `--h3-proxy=socks5://127.0.0.1:<proxy-port>` 后同样应得到
+`status=200`，`--h3-no-reuse` 时每个请求各自完成 SOCKS5 UDP ASSOCIATE。
+公网 Cloudflare 已恢复：3 个顺序请求 `status=200`、`body≈1.3 MB`、
+`quic_created=1 quic_reused=2`。`--h3-session` 时 Cloudflare 第二次握手可
+`RESUMED_OK`（服务器支持 ticket 时）；本地 aioquic 的 ticket 被接受时服务端输出
+`HSK resumed= True early= True`，表示 0-RTT early data 被接受，请求仍然
+`status=200`。`--h3-migrate` 时服务端打印两次不同的 `PEER` 端口，后续请求
+仍成功。`masque_test` 期望服务端打印 `MASQUE_CONNECT ... connect-udp`，客户端
+收到 `HTTP/1.1 200 OK`。
+
+服务端会打印对端 QUIC transport parameters（`TP ...`）。用 Edge 抓 Chrome
+基准：
+
+```powershell
+msedge.exe --headless=new --disable-gpu --ignore-certificate-errors `
+  --enable-quic --origin-to-force-quic-on=127.0.0.1:<port> `
+  --user-data-dir=%TEMP%\edge-quic-test https://127.0.0.1:<port>/
+```
+
+`quic_client` 的 QUIC transport parameters 已与抓到的 Edge TP 对齐（流量窗口、
+流上限、`max_udp_payload_size`、零长度 initial SCID、无
+`active_connection_id_limit`、`version_information=chosen 1 + [GREASE,1]`、
+`max_datagram_frame_size=65536`）；GREASE 值每连接随机。服务端也会打印
+`CH`/`CH_OTHER`：客户端 QUIC TLS ClientHello 已对齐 Edge 的密码套件、分组
+`[4588,29,23,24]`、ALPS（17613）、ECH（65037）、compress_certificate（27）和
+完整 sigalgs（含 `0x0201`）。详见
+[src/network/README.md §12](../../src/network/README.md#L416)。
+
 ### 1xx Early Hints 回归
 
 本地服务端先发 `103 Early Hints`、50ms 后再发 `200`：

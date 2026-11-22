@@ -673,6 +673,7 @@ const std::vector<uint16_t>& ChromeCiphers() {
 const std::vector<uint16_t>& ChromeSigalgs() {
   static const std::vector<uint16_t> sigalgs = {
       0x0403, 0x0804, 0x0401, 0x0503, 0x0805, 0x0501, 0x0806, 0x0601,
+      0x0201,
   };
   return sigalgs;
 }

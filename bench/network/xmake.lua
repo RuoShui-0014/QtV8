@@ -13,6 +13,8 @@ set_runtimes("MT")
 add_rules("mode.release", "mode.debug")
 add_cxflags("/EHsc", "/Zc:__cplusplus", "/utf-8", { tools = { "clang_cl", "cl" } })
 
+-- 复用主工程的本地包仓库（lsquic_patched）。
+add_repositories("local-repo ../..")
 -- 复用主工程的 base / network 目标定义（含全部依赖包）。
 includes("../../src/base")
 includes("../../src/network")
@@ -42,6 +44,13 @@ target("fingerprint_test", function ()
     add_files("src/fingerprint_test.cpp")
     add_deps("network")
     add_packages("nghttp2")
+end)
+
+-- MASQUE CONNECT-UDP 握手探针。
+target("masque_test", function ()
+    set_kind("binary")
+    add_files("src/masque_test.cpp")
+    add_deps("network")
 end)
 
 -- libcurl 客户端。

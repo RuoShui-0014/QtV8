@@ -7,4 +7,9 @@ cert.pem
 *.port
 *.err
 *_http1.json
+aioquic_cert.pem
+aioquic_key.pem
+q3.out
+q3.err
+lsquic.log
 

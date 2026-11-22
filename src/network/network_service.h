@@ -18,11 +18,11 @@ namespace net {
 // NetworkService —— libuv + BoringSSL HTTP/HTTPS 客户端
 // ===========================================================================
 //
-// 内部持有 NetworkThread（独立 libuv 线程），所有 DNS / TCP / TLS / HTTP1.1
-// / HTTP2 的 I/O 与协议处理都在该线程完成；回调也在该线程触发。
+// 内部持有 NetworkThread（独立 libuv 线程），所有 DNS / TCP / UDP / TLS /
+// HTTP1.1 / HTTP2 / HTTP3 的 I/O 与协议处理都在该线程完成；回调也在该线程触发。
 //
 // 支持：
-//   * http:// 与 https://（BoringSSL，ALPN 协商 h2 / http/1.1）
+//   * http:// 与 https://（BoringSSL，ALPN 协商 h3 / h2 / http/1.1）
 //   * 可自定义 TLS 指纹（JA3 维度）与 HTTP/2 指纹（Akamai 维度）
 //   * 浏览器画像（chrome / chrome_120 / firefox / safari），自动生成默认头
 //   * 重定向、超时、取消、gzip/deflate/zstd 解压
@@ -46,6 +46,8 @@ class BASE_EXPORT NetworkService {
     uint64_t h2_connections_reused{0};
     uint64_t h1_connections_created{0};
     uint64_t h1_connections_reused{0};
+    uint64_t quic_connections_created{0};
+    uint64_t quic_connections_reused{0};
     // TLS 会话恢复统计（仅 https 请求）。
     uint64_t tls_handshakes{0};
     uint64_t tls_resumed{0};

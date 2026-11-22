@@ -1,11 +1,14 @@
 add_requires("libwebsockets", { configs = { libuv = true, ssl = false } })
+-- 与 lsquic 依赖的 BoringSSL 保持同一份（否则 static link 会出现两套
+-- BoringSSL 全局锁/初始化状态，QUIC 握手期间会死锁）。
+add_requires("boringssl", { configs = { lto = false } })
 add_requires(
-    "boringssl",
     "brotli",
     "llhttp",
     "nghttp2",
     "zlib",
-    "zstd"
+    "zstd",
+    "lsquic_patched"
 )
 local node_sdk = get_config("node_sdk")
 if node_sdk and os.isdir(node_sdk) then
@@ -104,6 +107,7 @@ target("network", function ()
         "llhttp",
         "zlib",
         "zstd",
+        "lsquic_patched",
         { public = true }
     )
 

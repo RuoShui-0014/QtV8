@@ -188,8 +188,10 @@ struct HttpRequest {
   // TLS 指纹配置
   int32_t tls_fingerprint_id{0};  // 0=默认, 1=Chrome, 2=Firefox, 3=Safari
 
-  // HTTP 版本: 0=默认(curl决定), 1=HTTP/1.1, 2=HTTP/2
+  // HTTP 版本: 0=默认, 1=HTTP/1.1, 2=HTTP/2, 3=HTTP/3（QUIC，仅 https）
   int32_t http_version{2};
+  // 为 true 时优先使用 HTTP/3（等价于 http_version=3，但 0/2 时也可显式开启）。
+  bool enable_http3{false};
   // TCP FastOpen (需要系统支持)
   bool tcp_fast_open{true};
 
@@ -210,6 +212,8 @@ struct HttpRequest {
   bool discard_body{false};
   // 允许 TLS 会话恢复（TLS 1.2 session id / TLS 1.3 ticket）。默认开启。
   bool enable_tls_session_cache{true};
+  // QUIC 握手完成后主动切换本地 UDP 端口（NAT rebinding 场景的连接迁移）。
+  bool enable_quic_migration{false};
   // 是否自动填充浏览器默认请求头（默认在 browser_profile 非空时开启）。
   bool browser_headers{true};
 

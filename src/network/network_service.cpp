@@ -23,6 +23,7 @@
 #include "network/content_decoder.h"
 #include "network/h2_connection.h"
 #include "network/http1_parser.h"
+#include "network/quic_client.h"
 #include "network/network_thread.h"
 #include "network/proxy.h"
 #include "network/tls_client.h"
@@ -256,8 +257,14 @@ struct RequestContext : public std::enable_shared_from_this<RequestContext> {
   // 连接池 key（StartAttempt 时计算一次，避免每次复用/归还都重新拼）。
   std::string pool_key;
   std::string h2_pool_key;
+  std::string quic_pool_key;
 
   std::unique_ptr<TlsClient> client;
+  // HTTP/3（QUIC）：连接由 quic_pool 持有，同一个连接可并发承载多个流；
+  // quic_request 是当前请求在该连接上的 id。
+  std::shared_ptr<QuicClient> quic;
+  uint64_t quic_request{0};
+  bool quic_resume_retried{false};
   // HTTP/2 走共享连接池：entry 持有 transport + 多路复用连接。
   std::shared_ptr<H2Entry> h2_entry;
   uint32_t h2_stream{0};
@@ -297,6 +304,8 @@ struct NetworkService::Impl {
   std::atomic<uint64_t> h2_reused_count{0};
   std::atomic<uint64_t> h1_created_count{0};
   std::atomic<uint64_t> h1_reused_count{0};
+  std::atomic<uint64_t> quic_created_count{0};
+  std::atomic<uint64_t> quic_reused_count{0};
   std::atomic<uint64_t> tls_handshake_count{0};
   std::atomic<uint64_t> tls_resumed_count{0};
   std::atomic<bool> reuse_connections{true};
@@ -332,6 +341,9 @@ struct NetworkService::Impl {
   // HTTP/2 连接池（一条连接多路复用多个请求）与退役表。
   base::FlatHashMap<std::string, std::shared_ptr<H2Entry>> h2_pool;
   std::vector<std::shared_ptr<H2Entry>> retired_h2_entries;
+  // HTTP/3 连接池：同源顺序请求复用同一条 QUIC 连接；连接空闲超时后由
+  // lsquic 关闭，on_closed 回调负责从池中移除。
+  base::FlatHashMap<std::string, std::shared_ptr<QuicClient>> quic_pool;
   // 单 origin 的空闲连接上限。低于并发请求数时会在高并发下反复淘汰/新建连接
   // （TLS 握手 + 端口压力），因此给足余量；空闲连接仍受 60s 超时回收。
   static constexpr size_t kMaxIdlePerOrigin = 256;
@@ -376,6 +388,10 @@ struct NetworkService::Impl {
   void BuildHeaders(const std::shared_ptr<RequestContext>& context);
   void StartHttp1(const std::shared_ptr<RequestContext>& context);
   void StartHttp2(const std::shared_ptr<RequestContext>& context);
+  void StartQuic(const std::shared_ptr<RequestContext>& context);
+  void FinishQuic(const std::shared_ptr<RequestContext>& context,
+                  int error,
+                  const std::string& message);
 
   // 连接池
   std::string PoolKey(const RequestContext& context) const;
@@ -428,6 +444,7 @@ struct NetworkService::Impl {
   void OnTimeout(const std::shared_ptr<RequestContext>& context);
   void CloseTransport(const std::shared_ptr<RequestContext>& context,
                       RequestContext::Phase next_phase);
+  void CancelQuicRequest(const std::shared_ptr<RequestContext>& context);
   void RemoveContext(const std::shared_ptr<RequestContext>& context);
   void ScheduleTimeout(const std::shared_ptr<RequestContext>& context);
   void OnTimeoutTick();
@@ -477,6 +494,7 @@ void NetworkService::Impl::Stop() {
     retired_clients.clear();
     h2_pool.clear();
     retired_h2_entries.clear();
+    quic_pool.clear();
     return;
   }
   thread.PostTask([this]() { ShutdownAll(); });
@@ -488,6 +506,7 @@ void NetworkService::Impl::Stop() {
   retired_clients.clear();
   h2_pool.clear();
   retired_h2_entries.clear();
+  quic_pool.clear();
   stopping = false;
 }
 
@@ -520,6 +539,10 @@ void NetworkService::Impl::ShutdownAll() {
     retired_h2_entries.push_back(entry);
   }
   h2_pool.clear();
+  for (auto& [key, client] : quic_pool) {
+    client->Close();
+  }
+  quic_pool.clear();
   std::vector<std::shared_ptr<RequestContext>> pending;
   pending.reserve(requests.size());
   for (auto& [id, context] : requests) {
@@ -537,6 +560,10 @@ void NetworkService::Impl::ShutdownAll() {
       context->request.onloadend();
     }
     failed_count.fetch_add(1, std::memory_order_relaxed);
+    if (context->quic != nullptr) {
+      context->quic->Close();
+      context->quic.reset();
+    }
     if (context->client) {
       context->phase = RequestContext::Phase::kClosing;
       context->client->Close();
@@ -829,6 +856,7 @@ void NetworkService::Impl::StartAttempt(
   context->http1.reset();
   context->h2_entry.reset();
   context->h2_stream = 0;
+  CancelQuicRequest(context);
   context->phase = RequestContext::Phase::kConnecting;
   context->attempt_started_at = Clock::now();
   context->redirect_pending = false;
@@ -857,6 +885,21 @@ void NetworkService::Impl::StartAttempt(
   // 连接池 key 只依赖 URL/画像/证书配置，每次 attempt 计算一次即可。
   context->pool_key = PoolKey(*context);
   context->h2_pool_key = "h2|" + context->pool_key;
+  context->quic_pool_key = "h3|" + context->pool_key;
+
+  if (context->request.http_version == 3 || context->request.enable_http3) {
+    if (!https_target) {
+      FinishError(context, "HTTP/3 需要 https URL", false, false);
+      return;
+    }
+    if (context->proxy.enabled() &&
+        context->proxy.type != ProxyConfig::Type::kSocks5) {
+      FinishError(context, "HTTP/3 仅支持 SOCKS5 UDP 代理", false, false);
+      return;
+    }
+    StartQuic(context);
+    return;
+  }
 
   if (reuse_connections.load(std::memory_order_relaxed)) {
     // 清理过期连接是 O(pool) 的，限频到 500ms，避免每请求扫描。
@@ -1188,6 +1231,144 @@ void NetworkService::Impl::ReleaseParser(std::unique_ptr<Http1Parser> parser) {
     return;  // 超出上限直接析构，避免池无限增长
   }
   parser_pool.push_back(std::move(parser));
+}
+
+void NetworkService::Impl::StartQuic(
+    const std::shared_ptr<RequestContext>& context) {
+  context->response.protocol = "h3";
+  context->response.alpn = "h3";
+  context->http1 = AcquireParser(false);
+
+  QuicClient::Options options;
+  options.host = context->url.host;
+  options.port = EffectivePort(context->url);
+  options.method = MethodOf(context->request);
+  options.path = RequestTarget(context->url);
+  options.headers = context->headers;
+  options.body = context->request.body;
+  options.user_agent = context->request.user_agent;
+  options.verify_peer = context->request.verify_ssl;
+  options.ca_file = context->request.ca_file;
+  options.ca_path = context->request.ca_path;
+  options.fingerprint = context->tls;
+  if (context->proxy.enabled()) {
+    options.proxy_enabled = true;
+    options.proxy_host = context->proxy.host;
+    options.proxy_port = context->proxy.port;
+    options.proxy_username = context->proxy.username;
+    options.proxy_password = context->proxy.password;
+  }
+  options.enable_session_resume =
+      context->request.enable_tls_session_cache &&
+      !context->quic_resume_retried;
+  options.migrate_after_handshake =
+      context->request.enable_quic_migration && !context->proxy.enabled();
+
+  const bool reuse = reuse_connections.load(std::memory_order_relaxed);
+  std::weak_ptr<RequestContext> weak = context;
+  auto make_data = [this, weak]() {
+    return QuicClient::DataCallback([this, weak](const char* data,
+                                                 size_t size) {
+      std::string chunk(data, size);
+      thread.PostTask([this, weak, chunk = std::move(chunk)]() {
+        if (auto locked = weak.lock()) {
+          OnData(locked, chunk.data(), chunk.size());
+        }
+      });
+    });
+  };
+  auto make_done = [this, weak]() {
+    return QuicClient::DoneCallback([this, weak](int error,
+                                                 const std::string& message) {
+      thread.PostTask([this, weak, error, message]() {
+        if (auto locked = weak.lock()) {
+          FinishQuic(locked, error, message);
+        }
+      });
+    });
+  };
+
+  if (reuse) {
+    auto it = quic_pool.find(context->quic_pool_key);
+    if (it != quic_pool.end()) {
+      const uint64_t request_id =
+          it->second->StartRequest(options, make_data(), make_done());
+      if (request_id != 0) {
+        context->quic = it->second;
+        context->quic_request = request_id;
+        context->reused_connection = true;
+        quic_reused_count.fetch_add(1, std::memory_order_relaxed);
+        context->response.namelookup_time_ms = 0.0;
+        context->response.connect_time_ms = 0.0;
+        context->response.tls_time_ms = 0.0;
+        context->phase = RequestContext::Phase::kActive;
+        return;
+      }
+    }
+  }
+
+  auto client = std::make_shared<QuicClient>(thread.loop());
+  const std::string key = context->quic_pool_key;
+  const QuicClient* raw_client = client.get();
+  const uint64_t request_id = client->Start(
+      std::move(options), make_data(), make_done(),
+      [this, key, raw_client]() {
+        thread.PostTask([this, key, raw_client]() {
+          auto it = quic_pool.find(key);
+          if (it != quic_pool.end() && it->second.get() == raw_client) {
+            quic_pool.erase(it);
+          }
+        });
+      });
+  if (request_id == 0) {
+    FinishError(context, "启动 HTTP/3 连接失败", false, false);
+    return;
+  }
+  if (reuse) {
+    quic_pool[key] = client;
+  }
+  quic_created_count.fetch_add(1, std::memory_order_relaxed);
+  context->quic = std::move(client);
+  context->quic_request = request_id;
+  context->phase = RequestContext::Phase::kActive;
+}
+
+void NetworkService::Impl::FinishQuic(
+    const std::shared_ptr<RequestContext>& context,
+    int error,
+    const std::string& message) {
+  if (context->finished) {
+    return;
+  }
+  if (error != 0 && !context->quic_resume_retried &&
+      message.find("会话恢复失败") != std::string::npos) {
+    context->quic_resume_retried = true;
+    context->quic.reset();
+    context->quic_request = 0;
+    context->http1 = AcquireParser(false);
+    context->response = HttpResponse{};
+    StartQuic(context);
+    return;
+  }
+  if (error != 0) {
+    FinishError(context,
+                message.empty() ? "HTTP/3 请求失败" : message,
+                /*aborted=*/false, /*timed_out=*/false);
+    return;
+  }
+  if (context->http1 == nullptr) {
+    FinishError(context, "HTTP/3 响应缺少解析器", false, false);
+    return;
+  }
+  if (!context->http1->done() && !context->http1->Finish()) {
+    FinishError(context, "HTTP/3 响应被截断", false, false);
+    return;
+  }
+  if (context->http1->done()) {
+    FinishSuccess(context);
+  } else {
+    FinishError(context, "HTTP/3 响应不完整", false, false);
+  }
 }
 
 void NetworkService::Impl::StartHttp2(
@@ -1743,6 +1924,13 @@ void NetworkService::Impl::FinishSuccess(
   if (context->request.onloadend) {
     context->request.onloadend();
   }
+  // HTTP/3：连接归 quic_pool（或其它并发请求）所有，这里只释放本请求。
+  if (context->quic != nullptr) {
+    context->quic_request = 0;
+    context->quic.reset();
+    RemoveContext(context);
+    return;
+  }
   // keep-alive：把还活着的 HTTP/1.1 连接放回池里，避免下次重新握手。
   const bool pooled = reuse_connections.load(std::memory_order_relaxed) &&
                       ReturnToPool(context);
@@ -1913,12 +2101,26 @@ void NetworkService::Impl::OnClosed(
               /*timed_out=*/false);
 }
 
+void NetworkService::Impl::CancelQuicRequest(
+    const std::shared_ptr<RequestContext>& context) {
+  if (context->quic == nullptr) {
+    context->quic_request = 0;
+    return;
+  }
+  if (context->quic_request != 0) {
+    context->quic->CancelRequest(context->quic_request);
+    context->quic_request = 0;
+  }
+  context->quic.reset();
+}
+
 void NetworkService::Impl::CloseTransport(
     const std::shared_ptr<RequestContext>& context,
     RequestContext::Phase next_phase) {
   context->phase = next_phase;
   const bool already_closing = context->close_requested;
   context->close_requested = true;
+  CancelQuicRequest(context);
   // 正在建立 h2 连接时被取消：清掉占位条目，让同源排队请求重新发起。
   AbandonH2Placeholder(context, /*disable_http2_for_waiting=*/false);
   if (context->h2_entry != nullptr) {
@@ -1953,6 +2155,7 @@ void NetworkService::Impl::RemoveContext(
   closing.erase(context->id);
   requests.erase(context->id);
   context->client.reset();
+  CancelQuicRequest(context);
   context->h2_entry.reset();
   context->h2_stream = 0;
   ReleaseParser(std::move(context->http1));
@@ -2094,6 +2297,10 @@ NetworkService::Stats NetworkService::GetStats() const {
       impl_->h1_created_count.load(std::memory_order_relaxed);
   stats.h1_connections_reused =
       impl_->h1_reused_count.load(std::memory_order_relaxed);
+  stats.quic_connections_created =
+      impl_->quic_created_count.load(std::memory_order_relaxed);
+  stats.quic_connections_reused =
+      impl_->quic_reused_count.load(std::memory_order_relaxed);
   stats.tls_handshakes =
       impl_->tls_handshake_count.load(std::memory_order_relaxed);
   stats.tls_resumed = impl_->tls_resumed_count.load(std::memory_order_relaxed);
@@ -2108,6 +2315,8 @@ NetworkService::Stats NetworkService::GetStats() const {
     stats.h2_connections_reused += child.h2_connections_reused;
     stats.h1_connections_created += child.h1_connections_created;
     stats.h1_connections_reused += child.h1_connections_reused;
+    stats.quic_connections_created += child.quic_connections_created;
+    stats.quic_connections_reused += child.quic_connections_reused;
     stats.tls_handshakes += child.tls_handshakes;
     stats.tls_resumed += child.tls_resumed;
   }

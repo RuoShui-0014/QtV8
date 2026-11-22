@@ -12,13 +12,17 @@ Linux 上 `src/cro_network` 的 cronet 兼容层也直接使用 `NetworkService`
 
 ## 1. 能力
 
-* `http://` / `https://`，TLS 由 BoringSSL 完成，ALPN 协商 `h2` / `http/1.1`
+* `http://` / `https://`，TLS 由 BoringSSL 完成，ALPN 协商 `h3` / `h2` / `http/1.1`
 * HTTP/1.1：chunked、content-length、close-delimited、1xx 中间响应、trailer
 * HTTP/2（**nghttp2**）：多路复用、SETTINGS/WINDOW_UPDATE、HPACK、流量控制、
   PING/GOAWAY/RST_STREAM 全部由 nghttp2 处理；本模块只配置指纹相关的连接前言与
   请求头顺序
-* **连接复用**：HTTP/1.1 keep-alive 池 + HTTP/2 共享连接（Chrome 行为），
-  同源请求不再重复 TCP/TLS 握手
+* **HTTP/3（QUIC，lsquic）**：`http_version=3` / `enable_http3=true`，TLS 1.3 +
+  H3/QPACK，支持 GET/POST；同源请求共享一条 QUIC 连接并**并发多路复用**，
+  单个请求超时/取消只关闭自己的 stream；DNS 异步解析；QUIC transport
+  parameters / TLS ClientHello 已按 Edge 实测对齐
+* **连接复用**：HTTP/1.1 keep-alive 池 + HTTP/2 共享连接 + HTTP/3 多路复用，
+  同源请求不再重复 TCP/TLS/QUIC 握手
 * 响应解压：gzip / deflate / **br** / zstd
 * 浏览器画像：`chrome`、`chrome_120`、`firefox`、`safari`，也可注册自定义画像
 * **代理**：`http://` 代理（明文 absolute-form / HTTPS CONNECT 隧道）与
@@ -58,8 +62,8 @@ Linux 上 `src/cro_network` 的 cronet 兼容层也直接使用 `NetworkService`
 
 > JA4_c 的确定方式：`sha256(排序后扩展(去掉 SNI/ALPN) + "_" + 按线上顺序的 sigalgs)`
 > 取前 12 位；用 Chrome 150 的公开 JA4 `…_806a8c22fdea` 反推出 Chrome 150+
-> 的 sigalgs = ML-DSA 三件套 + 上述 8 个，而 131–149 就是这 8 个，所以本客户端
-> 的 Chrome 画像（目标 131）能完整命中。
+> 的 sigalgs = ML-DSA 三件套 + 上述 8 个。Chrome 146 QUIC 实测还带末尾
+> `0x0201`（共 9 个），本客户端的 QUIC 画像按 Edge 实测保留这 9 个。
 
 ### 2.2 无法完全对齐：Chrome 150+
 
@@ -333,7 +337,7 @@ request.browser_profile = "my_chrome";
 ## 9. 已知限制
 
 * HTTP/2 每个来源最多一条连接（多路复用）；没有实现 0-RTT、服务端推送
-  （nghttp2 会拒绝 PUSH_PROMISE）、QUIC/HTTP3。
+  （nghttp2 会拒绝 PUSH_PROMISE）。HTTP/3/QUIC 已支持，见 §12。
 * nghttp2 1.70 已把 RFC 7540 的 PRIORITY 帧视为废弃（`nghttp2_submit_priority`
   是 no-op），所以 `H2Fingerprint::priorities` 不再发送、HEADERS 也不带优先级字段。
   Chrome 本身就不发独立 PRIORITY 帧（Akamai 指纹第三段为 0），对齐不受影响；
@@ -358,6 +362,7 @@ add_requires("zlib")        -- 响应解压 + zlib 证书压缩
 add_requires("zstd")        -- 响应解压 + zstd 证书压缩
 add_requires("llhttp")      -- HTTP/1.x 响应解析（v9.x）
 add_requires("nghttp2")     -- HTTP/2（帧/HPACK/流量控制/多路复用）
+add_requires("lsquic_patched") -- HTTP/3（QUIC + H3/QPACK，本地包，见 §12）
 ```
 
 ### ⚠️ 为什么有独立的 `network_tls` / `network_h2` 目标
@@ -408,3 +413,114 @@ build\windows\x64\debug\test_network_client.exe --bench --bench-live --bench-req
 * `--live`：真实 https（tls.peet.ws / httpbin / cloudflare，验证 h2、JA4、
   Akamai 哈希、brotli 证书压缩）
 * `--bench`：顺序/并发/异步吞吐、64 KiB 吞吐、HTTPS 有/无连接复用对比
+
+## 12. HTTP/3（QUIC）
+
+`QuicClient`（`quic_client.{h,cpp}`）用 **lsquic**（QUIC + TLS 1.3 + QPACK/H3）
+加 libuv UDP 实现最小 HTTP/3 客户端：
+
+* 选择方式：`HttpRequest::http_version = 3` 或 `enable_http3 = true`，支持
+  `https://` 直连，以及 `socks5://` SOCKS5 UDP ASSOCIATE 代理；HTTP CONNECT
+  代理不支持 H3，会返回明确错误而不是静默回退。
+* 流程：`NetworkService::StartQuic` 构造 `QuicClient::Options`（host/port/method/
+  path/headers/body），lsquic 完成握手后自动建 H3 控制/QPACK 流并创建请求流；
+  响应头被 lsquic 转成 HTTP/1 形式，复用现有 `Http1Parser` 解析，所以重定向/
+  解压/`response` 语义与 h1/h2 一致。
+* **连接复用与多路复用**：`quic_pool` 按 origin 保存连接，同一个 `QuicClient`
+  可同时承载多个 H3 请求（每个请求一个客户端发起流，默认上限 64）。新请求在
+  握手未完成时先排队；`CancelRequest(stream_id)` 只取消单个请求流，不会关闭
+  连接或影响其它并发请求。连接空闲 30s 由 lsquic 关闭，`on_closed` 回调把池
+  条目移除。
+* **DNS**：使用 `uv_getaddrinfo` 异步解析，不再阻塞网络线程；解析期间请求先
+  排队，解析结果返回后自动建连/发流。
+* **SOCKS5 UDP 代理**：`request.proxy = "socks5://[user:pass@]host:port"` 时，
+  `QuicClient` 先与代理建立 TCP 控制连接，完成 greeting/可选用户名密码认证/
+  `UDP ASSOCIATE`，之后每条 QUIC 数据报按 RFC 1928 加上
+  `RSV|FRAG|ATYP|DST.ADDR|DST.PORT` 头发给 relay，接收方向去掉头后再交给
+  lsquic；TCP 控制连接保持到 QUIC 连接关闭。目标域名仍在本地解析（代理只
+  中继 UDP）。
+* 结果字段：`response.protocol = "h3"`、`response.alpn = "h3"`；复用请求的
+  `connect_time_ms` 为 0。`GetStats()` 提供
+  `quic_connections_created/quic_connections_reused` 观测实际建连/复用次数。
+* **QUIC transport parameters 已对齐 Edge/Chrome**：用 Edge 146
+  `--headless --enable-quic --origin-to-force-quic-on=127.0.0.1:<port>` 访问本地
+  aioquic，服务端打印对端 TP 作为基准。当前客户端 TP 与 Edge 形状一致：
+  `max_idle_timeout=30000`、`max_udp_payload_size=1472`、
+  `initial_max_data=15728640`、`bidi_local/bidi_remote/uni=6291456`、
+  `initial_max_streams_bidi=100`、`initial_max_streams_uni=103`、
+  `initial_source_connection_id` 长度 0、`active_connection_id_limit` 不发送、
+  `max_datagram_frame_size=65536`、`version_information` 为
+  `chosen=1 + [GREASE, 1]`（GREASE 每连接随机，和 Chrome 行为一致）。
+  其中 `initial_max_streams_uni`、`active_connection_id_limit`、
+  `max_datagram_frame_size`、`version_information` 由本地包
+  `packages/l/lsquic_patched` 在编译前 patch `lsquic_enc_sess_ietf.c` /
+  `lsquic_trans_params.c` 完成。
+* **QUIC TLS ClientHello 已按 Edge 对齐**：`QuicClient` 复用
+  `TlsFingerprint` 的 Chrome 画像，并通过本地 lsquic 包新增的
+  `lsquic_set_ssl_configure_cb` 在 `SSL_set_connect_state` 前逐个 SSL 应用：
+  key_share（`0x11ec + 0x1d`）、扩展随机排列、ECH GREASE、ALPS
+  （extension 17613，payload `00 03 02 68 33`，即 h3 + 空 settings）、
+  compress_certificate（brotli）。实测 ClientHello 的密码套件、分组
+  `[4588, 29, 23, 24]`、ALPN、ALPS/ECH/compress_certificate 扩展以及
+  `sigalgs`（含末尾 `0x0201`）均与 Edge 一致，扩展顺序按连接随机（与 Chrome
+  相同）。
+* **服务端单向流上限**：lsquic 客户端原本把 HTTP/3 服务端可发起的单向流硬编码为
+  3 条。Cloudflare 在握手后会创建第 4 条单向流（priority/push 类），lsquic 误判
+  `incoming stream 15 exceeds allowed max of 12` 并主动 CONNECTION_CLOSE。本地包
+  把该上限改为与 TP 一致的 `es_init_max_streams_uni`（103），公网 Cloudflare H3
+  因此恢复：3 个顺序请求均 `status=200`、`body≈1.3 MB`，
+  `quic_created=1 / quic_reused=2`。
+* **TLS 会话恢复（1-RTT）**：`enable_tls_session_cache` 打开时，首次连接的
+  ticket 被缓存为 lsquic 的 resume info；后续新建连接会带上该信息。服务端接受时
+  握手状态为 `RESUMED_OK`，拒绝/过期或握手未完成时自动丢弃 resume 并**无恢复
+  重试一次**，不会让请求失败。只恢复 1-RTT；同时已打开 BoringSSL 的
+  early data，若服务端 ticket 具备 0-RTT 能力，首个 H3 请求会在握手前进入
+  0-RTT。本地 aioquic 实测服务端
+  `HandshakeCompleted(session_resumed=True, early_data_accepted=True)`，
+  0-RTT 请求正常返回 `status=200`；Cloudflare 的 ticket 实测 early-data
+  reason 为 `unsupported_for_session`，因此公网未观察到 0-RTT 接受。
+* **连接迁移/NAT rebinding**：`enable_quic_migration` 打开时使用 8 字节客户端
+  SCID，并在当前请求全部完成后创建新的本地 UDP socket。本地包新增
+  `LSQCP_LOCAL_ADDR` 参数，把新地址写回 lsquic 当前 path；服务端看到
+  `PEER` 端口从 63353 变为 63354，同一 QUIC 连接上后续请求仍 `status=200`，
+  `quic_created=1 quic_reused=2`。Cloudflare 公网同样通过（2 个请求均 200）。
+* **MASQUE（进行中）**：`masque_test` 已能通过 lsquic 发送 HTTP/3 extended
+  CONNECT（`:method=CONNECT`、`:protocol=connect-udp`、`capsule-protocol=?1`），
+  本地 aioquic 服务端接受并返回 `200 OK`。HTTP Datagram 封装、UDP relay 和
+  目标 QUIC 连接接入尚未完成。
+* 当前限制：MASQUE 只完成 CONNECT 握手；连接迁移覆盖客户端本地端口/NAT
+  rebinding，不包含服务端 preferred_address 或多路径；HTTP CONNECT 代理不
+  支持 H3（SOCKS5 UDP 已支持）；公网 Google/Facebook H3 在当前网络仍超时。
+
+验证：
+
+```powershell
+# 本地 aioquic HTTP/3 服务端（pip install aioquic）
+python bench/network/aioquic_server.py 0
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/
+# 顺序复用：3 个请求应只握手一次（服务端日志只有 1 个 HandshakeCompleted）
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-repeat=3
+# 强制每个请求新建连接（用于对比/排障）
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-repeat=3 --h3-no-reuse
+# 同一连接上的并发多路复用：warmup 后并发 4 个请求
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-concurrent=4
+# 单请求超时取消，验证不会影响同连接上的其它请求
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-mixed
+# SOCKS5 UDP 代理：另开一个本地 SOCKS5 UDP ASSOCIATE 代理
+python bench/network/socks5_udp_proxy.py 0
+build\windows\x64\release\fingerprint_test.exe --h3=https://127.0.0.1:<port>/ --h3-proxy=socks5://127.0.0.1:<proxy-port>
+```
+
+实测：本地 aioquic 3 个顺序请求 `status=200`、`body=2`，服务端仅 1 次
+`HandshakeCompleted`、请求流为 0/4/8，`quic_created=1 / quic_reused=2`；
+`--h3-concurrent=4` 得到 `ok=4/4 quic_created=1 quic_reused=4`；
+`--h3-mixed` 得到 `slow_ok=0 slow_timeout=1 fast_ok=1 quic_created=1
+quic_reused=2`（超时流被单独取消，fast 流正常完成）。Cloudflare 在早前网络
+可用时 3 个请求均 `200 body≈1.3 MB`，耗时约 1.0s / 0.66s / 0.41s。
+
+> 构建注意：上游 xmake 的 `lsquic` 包把 lsqpack 的 logger_ctx 传成 `conn` 指针，
+> 而独立 `ls-qpack` 未启用 logger header，会把 `conn` 当 `FILE*` 调 `fprintf`，
+> QUIC 握手时死锁。仓库内 `packages/l/lsquic_patched` 在编译前把 logger_ctx
+> 置空，根 `xmake.lua` 通过 `add_repositories("local-repo .")` 注册；网络依赖
+> 该包而不是官方 `lsquic`。同时 BoringSSL 固定 `lto=false`，与 lsquic 的依赖
+> 使用同一份静态库，避免两套 BoringSSL 全局状态。

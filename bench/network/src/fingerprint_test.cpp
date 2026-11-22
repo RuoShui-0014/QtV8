@@ -7,7 +7,10 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <atomic>
+#include <chrono>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "network/h2_connection.h"
@@ -332,6 +335,14 @@ int main(int argc, char** argv) {
   std::string parse_h2_file;
   std::string http1_url;
   std::string h2_url;
+  std::string h3_url;
+  std::string h3_proxy;
+  int h3_repeat = 1;
+  int h3_concurrent = 0;
+  bool h3_no_reuse = false;
+  bool h3_session = false;
+  bool h3_migrate = false;
+  bool h3_mixed = false;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
     if (arg.rfind("--parse=", 0) == 0) {
@@ -342,7 +353,159 @@ int main(int argc, char** argv) {
       http1_url = arg.substr(8);
     } else if (arg.rfind("--h2=", 0) == 0) {
       h2_url = arg.substr(5);
+    } else if (arg.rfind("--h3-repeat=", 0) == 0) {
+      h3_repeat = std::max(1, std::atoi(arg.c_str() + 12));
+    } else if (arg.rfind("--h3-concurrent=", 0) == 0) {
+      h3_concurrent = std::max(0, std::atoi(arg.c_str() + 16));
+    } else if (arg == "--h3-mixed") {
+      h3_mixed = true;
+    } else if (arg == "--h3-no-reuse") {
+      h3_no_reuse = true;
+    } else if (arg == "--h3-session") {
+      h3_session = true;
+    } else if (arg == "--h3-migrate") {
+      h3_migrate = true;
+    } else if (arg.rfind("--h3-proxy=", 0) == 0) {
+      h3_proxy = arg.substr(11);
+    } else if (arg.rfind("--h3=", 0) == 0) {
+      h3_url = arg.substr(5);
     }
+  }
+  if (!h3_url.empty()) {
+    net::NetworkService service;
+    service.SetReuseConnections(!h3_no_reuse);
+    if (!service.Start()) {
+      std::fprintf(stderr, "service start failed\n");
+      return 1;
+    }
+    if (h3_concurrent > 0) {
+      // 先建好连接，再并发发 N 个请求，验证同一 QUIC 连接上的 H3 多路复用。
+      net::HttpRequest warmup;
+      warmup.url = h3_url;
+      warmup.http_version = 3;
+      warmup.browser_profile = "chrome";
+      warmup.timeout_ms = 15000;
+      const net::HttpResponse warm = service.Execute(std::move(warmup));
+      std::printf("[h3-warmup] success=%d status=%d\n", warm.success ? 1 : 0,
+                  warm.status_code);
+      if (!warm.success) {
+        service.Stop();
+        return 2;
+      }
+      std::atomic<int> succeeded{0};
+      std::vector<std::thread> workers;
+      workers.reserve(static_cast<size_t>(h3_concurrent));
+      for (int i = 0; i < h3_concurrent; ++i) {
+        workers.emplace_back([&service, &succeeded, &h3_url, i]() {
+          net::HttpRequest request;
+          request.url = h3_url;
+          request.http_version = 3;
+          request.browser_profile = "chrome";
+          request.timeout_ms = 15000;
+          const net::HttpResponse response = service.Execute(std::move(request));
+          if (response.success) {
+            succeeded.fetch_add(1, std::memory_order_relaxed);
+          } else {
+            std::printf("[h3-concurrent#%d] failed: %s\n", i,
+                        response.error_message.c_str());
+          }
+        });
+      }
+      for (auto& worker : workers) {
+        worker.join();
+      }
+      const net::NetworkService::Stats stats = service.GetStats();
+      std::printf(
+          "[h3-concurrent] ok=%d/%d quic_created=%llu quic_reused=%llu\n",
+          succeeded.load(std::memory_order_relaxed), h3_concurrent,
+          static_cast<unsigned long long>(stats.quic_connections_created),
+          static_cast<unsigned long long>(stats.quic_connections_reused));
+      service.Stop();
+      return succeeded.load(std::memory_order_relaxed) == h3_concurrent ? 0
+                                                                        : 2;
+    }
+    if (h3_mixed) {
+      net::HttpRequest warmup;
+      warmup.url = h3_url;
+      warmup.http_version = 3;
+      warmup.browser_profile = "chrome";
+      warmup.timeout_ms = 15000;
+      const net::HttpResponse warm = service.Execute(std::move(warmup));
+      if (!warm.success) {
+        std::printf("[h3-mixed] warmup failed: %s\n",
+                    warm.error_message.c_str());
+        service.Stop();
+        return 2;
+      }
+      std::string hang_url = h3_url;
+      hang_url += hang_url.back() == '/' ? "hang" : "/hang";
+      bool slow_ok = false;
+      bool slow_timed_out = false;
+      bool fast_ok = false;
+      std::thread slow([&]() {
+        net::HttpRequest request;
+        request.url = hang_url;
+        request.http_version = 3;
+        request.browser_profile = "chrome";
+        request.timeout_ms = 800;
+        const net::HttpResponse response = service.Execute(std::move(request));
+        slow_ok = response.success;
+        slow_timed_out =
+            response.error_message.find("超时") != std::string::npos;
+      });
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      std::thread fast([&]() {
+        net::HttpRequest request;
+        request.url = h3_url;
+        request.http_version = 3;
+        request.browser_profile = "chrome";
+        request.timeout_ms = 5000;
+        const net::HttpResponse response = service.Execute(std::move(request));
+        fast_ok = response.success;
+      });
+      slow.join();
+      fast.join();
+      const net::NetworkService::Stats stats = service.GetStats();
+      std::printf(
+          "[h3-mixed] slow_ok=%d slow_timeout=%d fast_ok=%d "
+          "quic_created=%llu quic_reused=%llu\n",
+          slow_ok ? 1 : 0, slow_timed_out ? 1 : 0, fast_ok ? 1 : 0,
+          static_cast<unsigned long long>(stats.quic_connections_created),
+          static_cast<unsigned long long>(stats.quic_connections_reused));
+      service.Stop();
+      return (!slow_ok && slow_timed_out && fast_ok &&
+              stats.quic_connections_created == 1)
+                 ? 0
+                 : 2;
+    }
+    bool all_ok = true;
+    for (int i = 0; i < h3_repeat; ++i) {
+      net::HttpRequest request;
+      request.url = h3_url;
+      request.http_version = 3;
+      request.browser_profile = "chrome";
+      request.proxy = h3_proxy;
+      request.enable_tls_session_cache = h3_session;
+      request.enable_quic_migration = h3_migrate;
+      request.timeout_ms = 15000;
+      const net::HttpResponse response = service.Execute(std::move(request));
+      std::printf(
+          "[h3#%d] success=%d status=%d protocol=%s alpn=%s body=%zu "
+          "connect_ms=%.2f total_ms=%.2f error=%s\n",
+          i, response.success ? 1 : 0, response.status_code,
+          response.protocol.c_str(), response.alpn.c_str(),
+          response.body.size(), response.connect_time_ms,
+          response.total_time_ms, response.error_message.c_str());
+      all_ok = all_ok && response.success;
+    }
+    const net::NetworkService::Stats stats = service.GetStats();
+    std::printf("[h3-stats] quic_created=%llu quic_reused=%llu\n",
+                static_cast<unsigned long long>(
+                    stats.quic_connections_created),
+                static_cast<unsigned long long>(
+                    stats.quic_connections_reused));
+    service.Stop();
+    return all_ok ? 0 : 2;
   }
   if (!h2_url.empty()) {
     net::NetworkService service;

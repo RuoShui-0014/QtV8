@@ -4,7 +4,7 @@ target("QtV8", function ()
     if is_mode("debug") then 
         set_values("windows.subsystem", "console")
     else
-        set_policy("windows.manifest.uac", "admin")
+        -- set_policy("windows.manifest.uac", "admin")
     end 
 
     add_defines(
@@ -44,8 +44,8 @@ target("QtV8", function ()
 
     add_deps(
         "base",
-        "v8_embedded",
         "interface",
-        "run_loop"
+        "run_loop",
+        "v8_embedded"
     )
 end)

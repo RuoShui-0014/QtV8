@@ -19,6 +19,8 @@ option("v8_dir", function ()
 end)
 
 includes("config/xmake.lua")
+-- 本地包仓库：packages/l/lsquic_patched（修复上游 lsquic 包 QPACK 日志死锁）。
+add_repositories("local-repo .")
 add_rules(
     "base.config",
     "mode.debug",
