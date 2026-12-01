@@ -1,6 +1,6 @@
 #pragma once
 
-#include "base/ref_counter.h"
+#include "dao-base/ref_counter.h"
 #include "v8.h"
 
 namespace embd {
@@ -12,7 +12,7 @@ namespace qtv8 {
 class RunManager;
 class ContextHandle;
 
-class IsolateHandle : public base::ThreadSafeRefCounter<IsolateHandle> {
+class IsolateHandle : public dao::base::ThreadSafeRefCounter<IsolateHandle> {
  public:
   class Scope {
    public:
@@ -43,6 +43,6 @@ class IsolateHandle : public base::ThreadSafeRefCounter<IsolateHandle> {
   std::unique_ptr<v8::Isolate::CreateParams> create_params_;
   std::unique_ptr<Scope> isolate_scope_;
   std::unique_ptr<embd::V8PerIsolateData> per_isolate_data_;
-  base::RefCounter<ContextHandle> default_context_handle_;
+  dao::base::RefCounter<ContextHandle> default_context_handle_;
 };
 }  // namespace qtv8

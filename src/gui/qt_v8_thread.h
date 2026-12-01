@@ -2,7 +2,7 @@
 
 #include <QThread>
 
-#include "base/raw_ptr.h"
+#include "dao-base/raw_ptr.h"
 #include "ref_counter.h"
 #include "task_runner.h"
 
@@ -19,14 +19,14 @@ class QtV8Thread final : public QThread {
   ~QtV8Thread() override;
 
   void Quit() const;
-  base::RefCounter<uv::TaskRunner> GetTaskRunner();
+  dao::base::RefCounter<uv::TaskRunner> GetTaskRunner();
   RunManager* GetRunManager() const;
 
  protected:
   void run() override;
 
  private:
-  base::RawPtr<QtV8GUI> gui_;
+  dao::base::RawPtr<QtV8GUI> gui_;
   std::unique_ptr<RunManager> run_manager_;
 };
 

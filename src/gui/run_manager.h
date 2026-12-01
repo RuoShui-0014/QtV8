@@ -6,8 +6,8 @@
 #include <atomic>
 #include <mutex>
 
-#include "base/raw_ptr.h"
-#include "base/ref_counter.h"
+#include "dao-base/raw_ptr.h"
+#include "dao-base/ref_counter.h"
 #include "run_loop/run_loop.h"
 #include "run_loop/task_runner.h"
 #include "v8_embedded/inspector_agent.h"
@@ -21,14 +21,14 @@ class QtV8GUI;
 class QtConsoleDelegate;
 
 class RunManager {
-  base::RawPtr<QtV8GUI> gui_;
-  base::RefCounter<uv::RunLoop> run_loop_;
+  dao::base::RawPtr<QtV8GUI> gui_;
+  dao::base::RefCounter<uv::RunLoop> run_loop_;
   v8::Isolate* isolate_{};
   // 保护 isolate_ 的置空与 TerminateExecution() 的跨线程调用：
   // RunLoop 线程在 End() 里销毁 isolate，GUI 线程的 ~QtV8Thread() 仍可能
   // 调用 TerminateExecution()，必须避免访问已销毁的 isolate。
   std::mutex isolate_mutex_;
-  base::RefCounter<IsolateHandle> isolate_handle_;
+  dao::base::RefCounter<IsolateHandle> isolate_handle_;
   std::unique_ptr<QtConsoleDelegate> console_delegate_;
   mutable std::mutex agent_mutex_;
   std::unique_ptr<embd::InspectorAgent> inspector_agent_;
@@ -40,9 +40,9 @@ class RunManager {
 
   QtV8GUI* GetUI() const;
   v8::Isolate* GetIsolate() const { return isolate_; }
-  base::RefCounter<IsolateHandle> GetHandle() const;
-  base::RefCounter<uv::TaskRunner> GetTaskRunner();
-  base::RefCounter<uv::TaskRunner> CreateTaskRunner();
+  dao::base::RefCounter<IsolateHandle> GetHandle() const;
+  dao::base::RefCounter<uv::TaskRunner> GetTaskRunner();
+  dao::base::RefCounter<uv::TaskRunner> CreateTaskRunner();
 
   void Init();
   void RunLoop();

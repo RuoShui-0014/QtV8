@@ -1,0 +1,5 @@
+/.xmake/
+/build/
+/results/
+/tools/cert.pfx
+/tools/*.pem

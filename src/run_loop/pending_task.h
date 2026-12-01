@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <memory>
 
-#include "base/callback.h"
+#include "dao-base/callback.h"
 #include "run_loop/task_traits.h"
 
 namespace uv {
@@ -13,11 +13,11 @@ namespace uv {
 // 一个已被投递、等待运行的任务。
 struct PendingTask {
   // 普通任务回调（move-only）。
-  base::Callback<void()> callback;
+  dao::base::Callback<void()> callback;
 
   // 定时器（interval）任务共享回调：interval 任务需要重复投递，因此用
   // shared_ptr 包装同一回调，以便在每次触发后再次调度。
-  std::shared_ptr<base::Callback<void()>> interval_callback;
+  std::shared_ptr<dao::base::Callback<void()>> interval_callback;
 
   TaskPriority priority{TaskPriority::kUserVisible};
   // 入队序号：immediate 任务在投递时分配；delayed 任务在移入 work queue

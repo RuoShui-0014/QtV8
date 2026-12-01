@@ -4,7 +4,7 @@
 #include <cstdint>
 #include <deque>
 
-#include "base/config.h"
+#include "dao-base/config.h"
 #include "run_loop/pending_task.h"
 #include "run_loop/task_traits.h"
 

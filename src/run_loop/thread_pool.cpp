@@ -6,8 +6,8 @@ namespace uv {
 
 struct ThreadPoolTaskData {
   uv_work_t uv_work;
-  base::Callback<void()> thread_pool_task;
-  base::Callback<void()> callback_task;
+  dao::base::Callback<void()> thread_pool_task;
+  dao::base::Callback<void()> callback_task;
 };
 
 void ThreadPoolWorkCallback(uv_work_t* handle) {
@@ -33,8 +33,8 @@ ThreadPool& ThreadPool::GetInstance() {
 }
 
 void ThreadPool::PostTask(uv_loop_t* uv_loop,
-                          base::Callback<void()> thread_pool_task,
-                          base::Callback<void()> callback_task) {
+                          dao::base::Callback<void()> thread_pool_task,
+                          dao::base::Callback<void()> callback_task) {
   auto task{std::make_unique<ThreadPoolTaskData>()};
   task->uv_work.data = task.get();
   task->thread_pool_task = std::move(thread_pool_task);

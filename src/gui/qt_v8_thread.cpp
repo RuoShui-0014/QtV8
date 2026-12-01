@@ -23,7 +23,7 @@ void QtV8Thread::Quit() const {
   run_manager_->Quit();
 }
 
-base::RefCounter<uv::TaskRunner> QtV8Thread::GetTaskRunner() {
+dao::base::RefCounter<uv::TaskRunner> QtV8Thread::GetTaskRunner() {
   return run_manager_->GetTaskRunner();
 }
 

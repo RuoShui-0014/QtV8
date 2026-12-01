@@ -69,6 +69,10 @@ QtV8GUI::QtV8GUI(QWidget* parent)
   ui_->codeEditor->setTabStopDistance(
       ui_->codeEditor->fontMetrics().horizontalAdvance(QChar(' ')) * 4);
   ui_->logOutput->setReadOnly(true);
+  // 日志控件只追加不裁剪会让 QTextDocument 随会话无限增长（每个 block 还会
+  // 额外保留 undo 命令）。限制最大 block 数：超出后 Qt 自动丢弃最旧的日志，
+  // 同时关闭 undo/redo（正好符合日志控件的语义）。
+  ui_->logOutput->setMaximumBlockCount(5000);
 
   // 上下区域初始比例：代码 3 / 日志 2
   ui_->mainSplitter->setStretchFactor(0, 3);
@@ -117,6 +121,11 @@ QtV8GUI::~QtV8GUI() {
              &QtV8GUI::FlushLogs);
 
   timer_log_flush_->stop();
+
+  // 等待 V8 线程真正退出后再让成员析构：log_buffer_ 的声明顺序在
+  // v8_thread_ 之前，如果不在这里 join，log_buffer_ 会先于线程销毁，而
+  // 还在执行的脚本里的 console.log 仍会访问它（use-after-free）。
+  v8_thread_.reset();
 }
 
 Ui::QtV8GUI* QtV8GUI::GetUI() const {

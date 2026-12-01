@@ -79,6 +79,22 @@ uint64_t TaskQueue::GetNextDelayedRunTime() const {
              : delayed_incoming_->heap.front().delayed_run_time;
 }
 
+bool TaskQueue::RemoveDelayedTask(int64_t timer_id) {
+  std::lock_guard lock{delayed_incoming_->mutex};
+  auto& heap = delayed_incoming_->heap;
+  const auto it = std::find_if(
+      heap.begin(), heap.end(),
+      [timer_id](const PendingTask& task) { return task.timer_id == timer_id; });
+  if (it == heap.end()) {
+    return false;
+  }
+  // 从二叉堆中删除任意元素：用末尾元素覆盖后重新建堆（O(n)，取消是低频操作）。
+  *it = std::move(heap.back());
+  heap.pop_back();
+  std::make_heap(heap.begin(), heap.end(), DelayedHeapCompare{});
+  return true;
+}
+
 void TaskQueue::ClearAll() {
   {
     std::lock_guard lock{delayed_incoming_->mutex};

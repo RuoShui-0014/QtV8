@@ -23,7 +23,7 @@ target("interface", function ()
     )
 
     add_deps(
-        "base",
+        "dao-base",
         "network",
         "v8_embedded",
         { public = true }

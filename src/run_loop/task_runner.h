@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <utility>
 
-#include "base/config.h"
-#include "base/ref_counter.h"
+#include "dao-base/config.h"
+#include "dao-base/ref_counter.h"
 #include "run_loop/sequence_manager.h"
 #include "run_loop/task.h"
 #include "run_loop/task_traits.h"
@@ -16,10 +16,10 @@ namespace uv {
 class Task;
 
 class BASE_EXPORT TaskRunner final
-    : public base::ThreadSafeRefCounter<TaskRunner> {
+    : public dao::base::ThreadSafeRefCounter<TaskRunner> {
   uv_loop_t* uv_loop_{};
   uv_async_t* uv_async_{};
-  base::RefCounter<SequenceManager> sequence_manager_;
+  dao::base::RefCounter<SequenceManager> sequence_manager_;
 
  public:
   // 注意：枚举值需与 v8::TaskPriority 数值保持一致（外部有直接 cast）。
@@ -28,7 +28,7 @@ class BASE_EXPORT TaskRunner final
   explicit TaskRunner(
       uv_loop_t* uv_loop,
       uv_async_t* uv_async,
-      const base::RefCounter<SequenceManager>& sequence_manager);
+      const dao::base::RefCounter<SequenceManager>& sequence_manager);
   ~TaskRunner();
 
   uv_loop_t* GetHandle() const { return uv_loop_; }

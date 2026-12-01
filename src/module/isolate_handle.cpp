@@ -36,7 +36,7 @@ IsolateHandle::IsolateHandle(RunManager* run_manager) {
 
   isolate_ = v8::Isolate::Allocate();
   auto uv_task_runner_ =
-      base::RefCounter<uv::TaskRunner>(run_manager->CreateTaskRunner());
+      dao::base::RefCounter<uv::TaskRunner>(run_manager->CreateTaskRunner());
   auto v8_best_effort_task_runner{
       std::make_shared<embd::V8ForegroundTaskRunner>(
           isolate_, uv_task_runner_, v8::TaskPriority::kBestEffort)};
@@ -71,7 +71,7 @@ v8::Isolate* IsolateHandle::GetIsolate() const {
 void IsolateHandle::SetDefaultContext(
     const v8::Local<v8::ObjectTemplate> global_template) {
   default_context_handle_ =
-      base::RefCounter<ContextHandle>(new ContextHandle{this});
+      dao::base::RefCounter<ContextHandle>(new ContextHandle{this});
   default_context_handle_->SetContext(global_template);
 }
 

@@ -18,6 +18,13 @@ option("v8_dir", function ()
     set_description("v8 source directory path.")
 end)
 
+-- 构建 bench/leak 下的内存泄漏测试目标（默认关闭，不影响正常构建）。
+option("leak_tests", function ()
+    set_default(false)
+    set_showmenu(true)
+    set_description("build bench/leak memory-leak test targets.")
+end)
+
 includes("config/xmake.lua")
 -- 本地包仓库：packages/l/lsquic_patched（修复上游 lsquic 包 QPACK 日志死锁）。
 add_repositories("local-repo .")
@@ -39,8 +46,12 @@ if is_mode("debug") then
 end
 
 includes("src")
-includes("src/base")
 includes("src/core_sdk")
+includes("src/dao-base")
 includes("src/network")
 includes("src/run_loop")
 includes("src/v8_embedded")
+
+if has_config("leak_tests") then
+    includes("bench/leak/targets.lua")
+end

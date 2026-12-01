@@ -5,7 +5,7 @@
 #include <mutex>
 #include <vector>
 
-#include "base/config.h"
+#include "dao-base/config.h"
 #include "concurrentqueue.h"
 #include "run_loop/pending_task.h"
 #include "run_loop/task_traits.h"
@@ -38,6 +38,11 @@ class BASE_EXPORT TaskQueue {
   void ReloadEmptyImmediateWorkQueue();
   // 把 delayed_incoming_queue_ 中已到期的任务搬入 delayed_work_queue_。
   void MoveReadyDelayedTasksToWorkQueue(uint64_t now_ms, int64_t enqueue_order);
+
+  // 立即从延迟堆里删除指定 timer_id 的任务（取消定时器时调用）。
+  // 这样被取消任务捕获的 callback / persistent 会被立刻释放，而不是等原
+  // 截止时间。任何线程可调用；未找到时返回 false。
+  bool RemoveDelayedTask(int64_t timer_id);
 
   WorkQueue* immediate_work_queue() { return &immediate_work_queue_; }
   const WorkQueue* immediate_work_queue() const {

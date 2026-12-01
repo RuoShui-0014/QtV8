@@ -7,7 +7,7 @@
 #include <QTimer>
 #include <atomic>
 
-#include "base/ref_counter.h"
+#include "dao-base/ref_counter.h"
 #include "gui/QtV8GUI.h"
 #include "gui/qt_console_delegate.h"
 #include "core_sdk/dao.h"
@@ -27,12 +27,12 @@ RunManager::RunManager(QtV8GUI* gui) : gui_{gui} {}
 RunManager::~RunManager() {}
 
 void RunManager::Init() {
-  run_loop_ = base::RefCounter<uv::RunLoop>{new uv::RunLoop{}};
+  run_loop_ = dao::base::RefCounter<uv::RunLoop>{new uv::RunLoop{}};
 
   V8Initializer::SetV8Flag("--expose-gc");
   V8Initializer::SetV8Flag("--trace-gc");
 
-  isolate_handle_ = base::RefCounter<IsolateHandle>(new IsolateHandle{this});
+  isolate_handle_ = dao::base::RefCounter<IsolateHandle>(new IsolateHandle{this});
   isolate_ = isolate_handle_->GetIsolate();
 
   const v8::Local object_template{
@@ -48,6 +48,7 @@ void RunManager::End() {
     std::lock_guard<std::mutex> lock{agent_mutex_};
     inspector_agent_.reset();
   }
+  debug_.store(false, std::memory_order_release);
   v8::debug::SetConsoleDelegate(isolate_, nullptr);
   console_delegate_.reset();
   {
@@ -79,14 +80,14 @@ void RunManager::RunLoop() {
   End();
 }
 
-base::RefCounter<uv::TaskRunner> RunManager::GetTaskRunner() {
+dao::base::RefCounter<uv::TaskRunner> RunManager::GetTaskRunner() {
   if (!run_loop_) {
     return {};
   }
   return run_loop_->GetDefaultTaskRunner();
 }
 
-base::RefCounter<uv::TaskRunner> RunManager::CreateTaskRunner() {
+dao::base::RefCounter<uv::TaskRunner> RunManager::CreateTaskRunner() {
   if (!run_loop_) {
     return {};
   }
@@ -108,21 +109,26 @@ void RunManager::EnableDebug() {
 }
 
 void RunManager::DisableDebug() {
-  if (debug_.load(std::memory_order_acquire)) {
-    debug_.store(false, std::memory_order_release);
+  if (debug_.exchange(false, std::memory_order_acq_rel)) {
     {
       std::lock_guard<std::mutex> lock{agent_mutex_};
-      inspector_agent_->quitMessageLoopOnPause();
+      // EnableDebug() 先置 debug_，agent 在 isolate 线程的任务里才创建；
+      // 如果这个任务还没执行（例如被长脚本挡住）就退出，agent 仍为空。
+      if (inspector_agent_) {
+        inspector_agent_->quitMessageLoopOnPause();
+      }
     }
-    GetTaskRunner()->PostTask(
-        [this] {
-          {
-            std::lock_guard<std::mutex> lock{agent_mutex_};
-            inspector_agent_.reset();
-          }
-          v8::debug::SetConsoleDelegate(isolate_, console_delegate_.get());
-        },
-        uv::TaskRunner::kHigh);
+    if (auto runner{GetTaskRunner()}; runner) {
+      runner->PostTask(
+          [this] {
+            {
+              std::lock_guard<std::mutex> lock{agent_mutex_};
+              inspector_agent_.reset();
+            }
+            v8::debug::SetConsoleDelegate(isolate_, console_delegate_.get());
+          },
+          uv::TaskRunner::kHigh);
+    }
   }
 }
 
@@ -137,7 +143,7 @@ void RunManager::TerminateExecution() {
   }
 }
 
-base::RefCounter<IsolateHandle> RunManager::GetHandle() const {
+dao::base::RefCounter<IsolateHandle> RunManager::GetHandle() const {
   return isolate_handle_.get();
 }
 

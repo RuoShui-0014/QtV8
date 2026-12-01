@@ -2,7 +2,7 @@
 
 #include <src/debug/interface-types.h>
 
-#include "base/raw_ptr.h"
+#include "dao-base/raw_ptr.h"
 
 namespace qtv8 {
 
@@ -44,6 +44,6 @@ class QtConsoleDelegate final : public v8::debug::ConsoleDelegate {
 
  private:
   v8::Isolate* isolate_{};
-  base::RawPtr<RunManager> run_manager_;
+  dao::base::RawPtr<RunManager> run_manager_;
 };
 }  // namespace qtv8

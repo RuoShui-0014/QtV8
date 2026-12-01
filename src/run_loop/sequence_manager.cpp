@@ -28,7 +28,7 @@ void SequenceManager::SetAsyncHandle(uv_async_t* uv_async) {
 }
 
 void SequenceManager::PostTask(TaskPriority priority,
-                               base::Callback<void()> callback) {
+                               dao::base::Callback<void()> callback) {
   PendingTask task;
   task.callback = std::move(callback);
   task.priority = priority;
@@ -39,7 +39,7 @@ void SequenceManager::PostTask(TaskPriority priority,
 
 int64_t SequenceManager::PostDelayedTask(TaskPriority priority,
                                          uint64_t delay_ms,
-                                         base::Callback<void()> callback,
+                                         dao::base::Callback<void()> callback,
                                          bool is_interval) {
   const int64_t timer_id = timer_index_.fetch_add(1, std::memory_order_relaxed);
   const uint64_t now_ms = uv_hrtime() / 1000000;
@@ -55,7 +55,7 @@ int64_t SequenceManager::PostDelayedTask(TaskPriority priority,
   if (is_interval) {
     // interval 任务需要重复投递，因此用 shared_ptr 包装同一回调。
     task.interval_callback =
-        std::make_shared<base::Callback<void()>>(std::move(callback));
+        std::make_shared<dao::base::Callback<void()>>(std::move(callback));
   } else {
     task.callback = std::move(callback);
   }
@@ -72,11 +72,20 @@ int64_t SequenceManager::PostDelayedTask(TaskPriority priority,
 }
 
 void SequenceManager::CancelTimer(int64_t timer_id) {
-  std::lock_guard lock{timer_registry_mutex_};
-  const auto it = timer_registry_.find(timer_id);
-  if (it != timer_registry_.end()) {
-    it->second.cancel_token->store(true, std::memory_order_relaxed);
-    timer_registry_.erase(it);
+  {
+    std::lock_guard lock{timer_registry_mutex_};
+    const auto it = timer_registry_.find(timer_id);
+    if (it != timer_registry_.end()) {
+      it->second.cancel_token->store(true, std::memory_order_relaxed);
+      timer_registry_.erase(it);
+    }
+  }
+  // 只置取消标记不够：任务会一直留在延迟堆里（连同它捕获的 persistent /
+  // JS 闭包）直到原截止时间。这里立刻把任务从延迟堆移除，让回调立即释放。
+  // 注意不要持 timer_registry_mutex_ 调这里，避免和 PostDelayedTask 的
+  // 「先延迟堆锁、后注册表锁」顺序形成死锁。
+  for (auto& queue : queues_) {
+    queue->RemoveDelayedTask(timer_id);
   }
 }
 
@@ -110,12 +119,26 @@ void SequenceManager::RunTasks() {
     PendingTask task = work_queue->TakeTaskFromWorkQueue();
     if (task.cancel_token &&
         task.cancel_token->load(std::memory_order_relaxed)) {
+      // CancelTimer 已经删过注册表；这里再擦一次，覆盖“标记已置位但注册表
+      // 条目仍在”的异常路径，避免条目永久残留。
+      if (task.timer_id >= 0) {
+        std::lock_guard lock{timer_registry_mutex_};
+        timer_registry_.erase(task.timer_id);
+      }
       continue;  // 已取消，丢弃。
     }
     if (task.is_interval && task.interval_callback) {
+      // 先按注册表里的周期重新入队，再执行本次回调（回调里可能 clearInterval）。
       RequeueIntervalTask(task, now_ms);
       (*task.interval_callback)();
     } else {
+      // 一次性延时任务执行后不会再被 arm/requeue，对应的 TimerInfo 到此
+      // 生命周期结束。旧实现只在这里漏掉 erase，导致每个 setTimeout 永久
+      // 泄漏一个注册表条目（见 bench/leak）。
+      if (task.timer_id >= 0) {
+        std::lock_guard lock{timer_registry_mutex_};
+        timer_registry_.erase(task.timer_id);
+      }
       std::move(task.callback)();
     }
     ++executed;
@@ -136,6 +159,13 @@ void SequenceManager::RunTasks() {
 void SequenceManager::Shutdown() {
   shutdown_ = true;
   StopTimer();
+  {
+    std::lock_guard lock{timer_registry_mutex_};
+    timer_registry_.clear();
+  }
+  // RunLoop 析构会 delete uv_async；若 TaskRunner 比 RunLoop 活得久，
+  // 这里断开指针，避免后续 NotifyAsync 访问已释放的 handle。
+  uv_async_ = nullptr;
   for (auto& queue : queues_) {
     queue->ClearAll();
   }

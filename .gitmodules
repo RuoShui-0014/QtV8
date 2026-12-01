@@ -1,3 +1,6 @@
 [submodule "src/v8_embedded"]
 	path = src/v8_embedded
 	url = https://github.com/ruoshui0014/v8_embedded.git
+[submodule "src/network"]
+	path = src/network
+	url = https://github.com/ruoshui0014/network.git

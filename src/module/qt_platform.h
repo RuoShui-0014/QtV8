@@ -4,7 +4,7 @@
 
 #include <mutex>
 
-#include "base/hash_map.h"
+#include "dao-base/hash_map.h"
 
 namespace qtv8 {
 
@@ -40,7 +40,7 @@ class QtV8Platform final : public v8::Platform {
 
  private:
   using IsolateRunnerMap =
-      base::NodeHashMap<v8::Isolate*, std::shared_ptr<v8::TaskRunner>>;
+      dao::base::NodeHashMap<v8::Isolate*, std::shared_ptr<v8::TaskRunner>>;
   std::mutex mutex_;
   IsolateRunnerMap isolate_runner_map_;
 

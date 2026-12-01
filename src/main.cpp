@@ -1,5 +1,9 @@
 #include <windows.h>
 
+#ifdef ENABLE_MINIMALLOC
+#include <mimalloc.h>
+#endif
+
 #include <spdlog/sinks/rotating_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
@@ -34,6 +38,13 @@ int main(int argc, char* argv[]) {
   spdlog::set_level(spdlog::level::trace);
 #else
   spdlog::set_level(spdlog::level::info);
+#endif
+
+#ifdef ENABLE_MINIMALLOC
+#ifdef DEBUG
+  mi_option_set(mi_option_show_errors, 1);
+  mi_option_set(mi_option_verbose, 1);
+#endif
 #endif
 
   QApplication a{argc, argv};

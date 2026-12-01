@@ -6,10 +6,10 @@
 #include <memory>
 #include <mutex>
 
-#include "base/callback.h"
-#include "base/config.h"
-#include "base/hash_map.h"
-#include "base/ref_counter.h"
+#include "dao-base/callback.h"
+#include "dao-base/config.h"
+#include "dao-base/hash_map.h"
+#include "dao-base/ref_counter.h"
 #include "run_loop/pending_task.h"
 #include "run_loop/task_queue.h"
 #include "run_loop/task_queue_selector.h"
@@ -22,7 +22,7 @@ namespace uv {
 // 管理每个优先级一个的 TaskQueue，并通过 TaskQueueSelector 选择下一个要
 // 运行的任务；由 libuv 的 uv_async 与单一唤醒定时器驱动。
 class BASE_EXPORT SequenceManager final
-    : public base::ThreadSafeRefCounter<SequenceManager> {
+    : public dao::base::ThreadSafeRefCounter<SequenceManager> {
  public:
   explicit SequenceManager(uv_loop_t* uv_loop);
   ~SequenceManager();
@@ -32,10 +32,10 @@ class BASE_EXPORT SequenceManager final
   void SetAsyncHandle(uv_async_t* uv_async);
 
   // 投递接口（供 TaskRunner 使用；任何线程可调用）。
-  void PostTask(TaskPriority priority, base::Callback<void()> callback);
+  void PostTask(TaskPriority priority, dao::base::Callback<void()> callback);
   int64_t PostDelayedTask(TaskPriority priority,
                           uint64_t delay_ms,
-                          base::Callback<void()> callback,
+                          dao::base::Callback<void()> callback,
                           bool is_interval);
   void CancelTimer(int64_t timer_id);
 
@@ -99,7 +99,7 @@ class BASE_EXPORT SequenceManager final
     std::shared_ptr<std::atomic_bool> cancel_token;
   };
   std::mutex timer_registry_mutex_;
-  base::FlatHashMap<int64_t, TimerInfo> timer_registry_;
+  dao::base::FlatHashMap<int64_t, TimerInfo> timer_registry_;
 
   bool in_run_tasks_{false};
   bool nested_pause_{false};
