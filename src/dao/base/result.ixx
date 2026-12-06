@@ -1,9 +1,15 @@
-#pragma once
+module;
 
-#include "dao-base/check.h"
+#include "dao/base/check.h"
 
-namespace dao::base {
+export module base:result;
 
+import std;
+
+template <typename T>
+concept NonVoid = !std::is_void_v<T>;
+
+export namespace dao::base {
 struct ValueTag {
 } constexpr result_value;
 struct ErrorTag {
@@ -12,8 +18,7 @@ struct ErrorTag {
 template <typename _Value_, typename _Error_>
 class Result;
 
-template <typename _Value_>
-  requires(!std::is_same_v<_Value_, void>)
+template <NonVoid _Value_>
 class [[nodiscard]] Result<_Value_, void> {
  public:
   constexpr Result() noexcept = default;
@@ -185,8 +190,7 @@ class [[nodiscard]] Result<_Value_, void> {
   bool has_value_{false};
 };
 
-template <typename _Error_>
-  requires(!std::is_same_v<_Error_, void>)
+template <NonVoid _Error_>
 class [[nodiscard]] Result<void, _Error_> {
  public:
   constexpr Result() noexcept = default;

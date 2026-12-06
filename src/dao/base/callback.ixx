@@ -3,7 +3,7 @@ module;
 #include "absl/functional/any_invocable.h"
 #include "absl/functional/function_ref.h"
 
-export module dao.base:callback;
+export module base:callback;
 
 export namespace dao::base {
 

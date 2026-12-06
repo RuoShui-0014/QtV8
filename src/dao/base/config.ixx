@@ -1,7 +1,6 @@
-export module dao.base:config;
+export module base:config;
 
 export {
-
 #if defined(OS_WIN)
 
 #if defined(BUILDING_SHARED)
@@ -43,5 +42,4 @@ export {
       y                      \
     }                        \
   } while (0);
-
 }

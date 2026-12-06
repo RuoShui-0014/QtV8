@@ -2,10 +2,9 @@ module;
 
 #include "absl/log/absl_check.h"
 
-export module dao.base:check;
+export module base:check;
 
 export {
-
 #define BT_CHECK(condition) ABSL_CHECK(condition)
 #define BT_CHECK_EQ(condition_1, condition_2) \
   ABSL_CHECK_EQ(condition_1, condition_2)
@@ -27,5 +26,4 @@ export {
 #define BT_DCHECK_NE(condition_1, condition_2) ((void)0);
 
 #endif
-
 }

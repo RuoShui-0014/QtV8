@@ -3,7 +3,7 @@
 #include <cppgc/persistent.h>
 #include <v8.h>
 
-#include "dao-base/ref_counter.h"
+#include "dao/base/ref_counter.h"
 #include "v8_embedded/scope_handle.h"
 #include "v8_embedded/script_state.h"
 

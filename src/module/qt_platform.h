@@ -4,7 +4,7 @@
 
 #include <mutex>
 
-#include "dao-base/hash_map.h"
+#include "dao/base/hash_map.h"
 
 namespace qtv8 {
 

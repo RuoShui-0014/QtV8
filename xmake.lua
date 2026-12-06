@@ -47,7 +47,7 @@ end
 
 includes("src")
 includes("src/core_sdk")
-includes("src/dao-base")
+includes("src/dao")
 includes("src/network")
 includes("src/run_loop")
 includes("src/v8_embedded")

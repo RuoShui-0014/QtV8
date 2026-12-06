@@ -1,22 +1,22 @@
 #include "gui/run_manager.h"
 
 #include <qcoreapplication.h>
-#include <src/debug/debug-interface.h>
+#include <spdlog/spdlog.h>
 #include <ui_QtV8GUI.h>
 
 #include <QTimer>
 #include <atomic>
 
-#include "dao-base/ref_counter.h"
+#include "core_sdk/dao.h"
+#include "dao/base/ref_counter.h"
 #include "gui/QtV8GUI.h"
 #include "gui/qt_console_delegate.h"
-#include "core_sdk/dao.h"
 #include "module/context_handle.h"
 #include "module/initializer.h"
 #include "module/isolate_handle.h"
 #include "run_loop/run_loop.h"
 #include "run_loop/task_runner.h"
-#include "spdlog/spdlog.h"
+#include "src/debug/debug-interface.h"
 #include "v8_embedded/inspector_agent.h"
 #include "v8_embedded/v8_binding.h"
 
@@ -24,7 +24,7 @@ namespace qtv8 {
 
 RunManager::RunManager(QtV8GUI* gui) : gui_{gui} {}
 
-RunManager::~RunManager() {}
+RunManager::~RunManager() = default;
 
 void RunManager::Init() {
   run_loop_ = dao::base::RefCounter<uv::RunLoop>{new uv::RunLoop{}};
@@ -32,11 +32,12 @@ void RunManager::Init() {
   V8Initializer::SetV8Flag("--expose-gc");
   V8Initializer::SetV8Flag("--trace-gc");
 
-  isolate_handle_ = dao::base::RefCounter<IsolateHandle>(new IsolateHandle{this});
+  isolate_handle_ =
+      dao::base::RefCounter<IsolateHandle>(new IsolateHandle{this});
   isolate_ = isolate_handle_->GetIsolate();
 
   const v8::Local object_template{
-      Dao::GetStaticWrapperTypeInfoV2()->GetV8InstanceTemplate(isolate_)};
+      Dao::GetStaticWrapperTypeInfo()->GetV8InstanceTemplate(isolate_)};
   isolate_handle_->SetDefaultContext(object_template);
 
   console_delegate_ = std::make_unique<QtConsoleDelegate>(this);

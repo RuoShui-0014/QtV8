@@ -2,6 +2,6 @@
 interface DriverLoader {
     constructor();
     string print();
-    void load(string url, string name);
-    void unload();
+    undefined load(string url, string name);
+    undefined unload();
 };

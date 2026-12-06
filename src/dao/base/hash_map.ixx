@@ -5,7 +5,7 @@ module;
 #include "absl/container/node_hash_map.h"
 #include "absl/container/node_hash_set.h"
 
-export module dao.base:hash_map;
+export module base:hash_map;
 
 export namespace dao::base {
 

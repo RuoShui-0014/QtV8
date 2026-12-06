@@ -1,4 +1,4 @@
-import dao.base;
+import base;
 
 #include <cstdio>
 

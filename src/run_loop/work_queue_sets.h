@@ -3,7 +3,7 @@
 #include <cstddef>
 #include <vector>
 
-#include "dao-base/config.h"
+#include "dao/base/config.h"
 #include "run_loop/task_traits.h"
 
 namespace uv {

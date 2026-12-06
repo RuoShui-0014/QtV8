@@ -1,6 +1,6 @@
 #pragma once
 
-#include "dao-base/ref_counter.h"
+#include "dao/base/ref_counter.h"
 #include "v8.h"
 
 namespace embd {

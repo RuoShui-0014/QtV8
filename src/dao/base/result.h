@@ -1,12 +1,8 @@
-module;
+#pragma once
 
-#include "dao-base/check.h"
+#include "dao/base/check.h"
 
-export module dao.base:result;
-
-import std;
-
-export namespace dao::base {
+namespace dao::base {
 
 struct ValueTag {
 } constexpr result_value;

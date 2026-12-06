@@ -1,25 +1,25 @@
-# base 模块使用文档
+# dao/base —— 基础库使用文档
 
-`base` 是 DaoWeb 的**基础工具库**，**不依赖 V8 / Node**，被 `embedder`、`run_loop`、`cro_network`、`network`、`webcore`、`addon` 等所有模块共同依赖。提供：日志、断言、智能指针/引用计数、回调、Result、哈希表、RAII 工具、等待同步原语等。
+`dao/base` 是 DaoWeb 的**基础工具库**，**不依赖 V8 / Node**，被 `v8_embedded`、`run_loop`、`cro_network`、`network`、`webcore`、`addon` 等所有模块共同依赖。提供：断言、智能指针/引用计数、回调、Result、哈希表、RAII 工具、等待同步原语等（日志由 `src/chromium-base` 的 `base/logging.h` 与 spdlog 提供）。
 
 > 命名空间：所有组件位于 `dao::base::`。
-> 目标类型：静态库 `base`。
+> 目标类型（`src/dao/base/xmake.lua`）：头文件静态库 `base`、C++20 模块库 `base.module`
+> 与模块冒烟 `base.module.test`；`src/dao/xmake.lua` 另有二层模块目标 `dao.base`
+> （`export import base;`）。下游统一 `add_deps("dao::base")`。
 
 ---
 
 ## 1. 依赖
 
-`src/base/xmake.lua` 声明的第三方依赖：
+`src/dao/base/xmake.lua` 声明的第三方依赖：
 
 | 包 | 用途 | 备注 |
 |----|------|------|
-| `abseil` | 容器、日志、`any_invocable` / `function_ref` | `flat_hash_map` / `node_hash_map` / `ABSL_CHECK` / `ABSL_DCHECK` |
-| `boost` | 智能指针 | `configs = { smart_ptr = true }` |
-| `spdlog` | 日志后端 | `header_only = true` |
-| `simdutf` | UTF 转换（保留） | |
-| `mimalloc` | 高性能内存分配器 | 仅 `node_sdk` 模式且开启 `--enable_minimalloc` 时链接并 `override` 全局 `new/delete`；`v8_dir` 模式用 V8 monolith 自带的分配器 shim（否则 LNK2005） |
+| `abseil` | 容器、`any_invocable` / `function_ref` | 固定版本 `20260107.0`（与 dweb/gRPC 的 abseil 对齐，见 AGENTS §6.18） |
+| `spdlog` | 日志后端 | `header_only = true`；Debug 下 `SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_TRACE` |
+| `mimalloc` | 高性能内存分配器 | `configs = { override = true }`，定义 `ENABLE_MINIMALLOC`（`--enable_minimalloc` 选项目前只是预留、尚未接线） |
 
-> 启用 mimalloc 时定义 `ENABLE_MINIMALLOC` 宏；`src/main.cpp` 中还会额外调用 `mi_option_set(...)` 调整 arena/numa 参数。
+> `src/dweb/main.cpp` 在 `#ifdef ENABLE_MINIMALLOC` 下额外调用 `mi_option_set(...)` 调整 arena/numa 参数。
 
 ---
 
@@ -48,7 +48,7 @@ BT_DCHECK(cond)       // 仅 Debug 检查；Release 展开为空
 BT_DCHECK_EQ(a, b) / BT_DCHECK_NE(a, b)
 ```
 
-> 代码中的 `BT_CHECK` / `BT_DCHECK`（如 `embedder`、`run_loop`）均来自这里。
+> 代码中的 `BT_CHECK` / `BT_DCHECK`（如 `v8_embedded`、`run_loop`）均来自这里。
 
 ---
 
@@ -70,7 +70,7 @@ cb();
 void TakeFn(dao::base::CallbackRef<void(int)> ref) { ref(42); }
 ```
 
-`run_loop`、`cro_network`、`embedder` 的回调（如 `net::ResponseCallback`、`dao::base::Callback<void()>`）都基于此。
+`run_loop`、`cro_network`、`v8_embedded` 的回调（如 `net::ResponseCallback`、`dao::base::Callback<void()>`）都基于此。
 
 ### 3.2 `result.h` —— Result 类型
 
@@ -90,7 +90,7 @@ r.Then([](T& v) { ... });                       // 仅成功分支
 r.Then([](T& v) { ... }, [] { ... });           // 成功/错误分支，可返回新 Result
 ```
 
-> `read_value.h` 中 `embd::ReadValue<T>` 返回 `dao::base::Result<v8::Local<T>, bool>`，用法见 embedder 文档。
+> `read_value.h` 中 `embd::ReadValue<T>` 返回 `dao::base::Result<v8::Local<T>, bool>`，用法见 `src/v8_embedded/README.md`。
 
 ### 3.3 `ref_counter.h` —— 引用计数智能指针
 
@@ -122,23 +122,10 @@ template <typename K, typename V>
 using dao::base::FlatHashMap = absl::flat_hash_map<K, V>;   // 更快、内存更紧凑
 ```
 
-### 3.5 `logger.h/.cpp` —— 日志
+### 3.5 日志
 
-基于 spdlog 的简单日志封装（`logger.cpp` 是 base 唯一编译的源文件）：
-
-```cpp
-dao::base::Logger::Initialize("log/self-vm.log", dao::base::Logger::Level::kDebug);  // 一次性初始化
-
-LOG_DEBUG("debug message");   // 仅 Debug 编译输出
-LOG_INFO("info");
-LOG_WARN("warn");
-LOG_ERROR("error");
-LOG_FATAL("fatal");
-```
-
-内部以 `PimplWrapper<Impl>` 隐藏实现；`Log()` 自动携带 `std::source_location`。
-
-> 注意：`addon` 的 `Initialize()` 会直接配置 spdlog（文件+控制台双 sink、滚动 10MB×3），而 `dao::base::Logger` 是另一套更轻的封装，二者可按需选用。
+`dao/base` **不再自带 logger**：日志统一用 spdlog（`addon`/`dweb` 的 `Initialize()` 配置文件+控制台双 sink），
+或 `src/chromium-base` 的 `base/logging.h`（Chromium 风格 `LOG(INFO)`）。
 
 ### 3.6 `pimpl_wrapper.h` —— Pimpl 包装
 
@@ -198,24 +185,48 @@ w.IsFinished(); / w.Reset();    // 查询 / 重置
 ## 4. 构建说明
 
 ```lua
--- src/base/xmake.lua
-target("dao-base")
+-- src/dao/base/xmake.lua
+target("base")                  -- 头文件静态库（header-only）
     set_kind("static")
-    add_files("logger.cpp")     -- 唯一编译单元，其余为 header-only
-    add_headerfiles("**.h", { public = true })
+    add_headerfiles("**.h")
+    add_includedirs(".", "..", "../..", { public = true })
     add_defines("NOMINMAX", { public = true })
-    add_packages("abseil", "boost", "simdutf", "spdlog", { public = true })
-    -- enable_minimalloc=true 时追加 mimalloc + ENABLE_MINIMALLOC
+    if is_mode("debug") then
+        add_defines("SPDLOG_ACTIVE_LEVEL=SPDLOG_LEVEL_TRACE", { public = true })
+    end
+    add_packages("abseil", "spdlog", { public = true })
+    add_defines("ENABLE_MINIMALLOC", { public = true })
+    add_packages("mimalloc", { public = true })
+
+target("base.module")           -- C++20 模块库（module base）
+    set_kind("static")
+    add_headerfiles("**.h")
+    add_files("**.ixx", "**.cppm", { public = true })
+    add_packages("abseil", { public = true })
+
+target("base.module.test")      -- 模块消费冒烟（test/module.cppm，import base;）
+    set_kind("binary")
+    add_files("test/module.cppm")
+    add_deps("base.module")
+
+-- src/dao/xmake.lua（namespace dao）
+target("dao.base")              -- 二层模块 dao.base：export import base;
+    set_kind("static")
+    add_files("dao.base.cppm")
+    add_deps("base.module")
 ```
 
-- 几乎全是 **header-only**（除 `logger.cpp`），`add_includedirs` 为 public，下游模块直接 `#include "dao-base/xxx.h"`。
-- 依赖会传递：下游（如 `embedder`、`run_loop`）不需要重复声明这些包。
+- `base` **header-only**（没有 `.cpp` 编译单元），`add_includedirs` 为 public，下游模块直接 `#include "dao/base/xxx.h"`。
+- 依赖会传递：下游（如 `v8_embedded`、`run_loop`）不需要重复声明这些包。
+- `base.module` 是 C++20 模块库（`base.cppm` + `*.ixx`），`base.module.test` 用
+  `test/module.cppm` 做消费冒烟（`import base;`）；`dao.base` 是 `src/dao` 下
+  `dao.base.cppm` 的模块目标（`export import base;`）。
 
 ---
 
-## 4.1 C++ 模块（`dao.base`）
+## 4.1 C++ 模块（`base` / `dao.base`）
 
-`dao.base.cppm` 把 dao-base 中**非宏**的组件导出为模块 `dao.base`：
+`src/dao/base/base.cppm` 把基础库中**非宏**的组件导出为模块 `base`：
 
 * 导出：`Callback` / `CallbackRef` / `CallbackType`、`Result` + `result_value`/`result_error`、
   `RefCounter` + `ThreadSafeRefCounter`/`ThreadUnsafeRefCounter`/`IsRefCounted`、
@@ -224,15 +235,19 @@ target("dao-base")
 * 不导出：`config.h`（`BASE_EXPORT`/`DCODE`/`CODE`）与 `check.h`（`BT_CHECK*`）是宏头，
   C++ 模块无法导出宏，继续按头文件使用。
 
+`src/dao/dao.base.cppm` 是二层模块 `dao.base`：`export module dao.base; export import base;`，
+`import dao.base;` 即可获得 `base` 的全部导出。
+
 构建/使用：
 
 ```lua
-xmake build -y dao-base-module        # 静态模块库（默认关闭，避免影响普通构建）
-xmake build -y dao-base-module-test   # 最小消费方，import dao.base;
+xmake build -y dao::base.module          # C++20 模块库（module base）
+xmake build -y dao::dao.base             # 二层模块 dao.base（export import base;）
+xmake build -y dao::base.module.test     # 最小消费方（见下方说明）
 ```
 
 ```cpp
-import dao.base;
+import dao.base;   // 或 import base;
 
 dao::base::RefCounter<MyObject> ptr{new MyObject{}};
 dao::base::Result<int, void> result{42};
@@ -240,25 +255,29 @@ dao::base::FlatHashMap<int, int> map;
 dao::base::Callback<int(int)> cb = [](int v) { return v * 2; };
 ```
 
-> 现状：`dao-base` 普通目标仍以头文件形式被主工程使用，模块目标独立构建。
+> `base.module.test` 目标当前链接失败（`test/module.cppm` 作为模块单元没有入口对象，
+> LNK4001/LNK1561）；验证模块库本身用 `xmake build -y dao::base.module` 即可。
+>
+> 现状：`base`（头文件目标）仍以 `#include "dao/base/..."` 形式被主工程使用，模块目标独立构建。
 > 原因：xmake 的 `build.c++.modules` 扫描会在构建前递归扫描所有目标的 include；
-> 主工程大量目标依赖 webidl 生成头（扫描阶段可能尚未生成），且 433 处
-> `#include "dao-base/..."` 与 49 个公开头需要一起改造。模块目标本身已可干净构建，
+> 主工程大量目标依赖 webidl 生成头（扫描阶段可能尚未生成），且约 600 处
+> `#include "dao/base/..."` 与 10 个公开 `.h` 需要一起改造。模块目标本身已可干净构建，
 > 全工程切换需要先解决生成头与模块扫描的顺序问题。
 
 ## 5. 文件索引
 
 | 文件 | 作用 |
 |------|------|
-| `dao.base.cppm` | C++ 模块 `dao.base`（导出非宏组件） |
-| `module_test.cpp` | 模块消费方冒烟测试 |
+| `base.cppm` | C++20 模块 `base`（导出非宏组件） |
+| `xmake.lua` | 目标 `base` / `base.module` / `base.module.test` |
+| `test/module.cppm` | 模块消费冒烟（`import base;`，目标 `base.module.test`） |
+| `../dao.base.cppm` | 二层模块 `dao.base`（`export import base;`） |
 | `config.h` | `BASE_EXPORT`、`DEBUG`、`DCODE/CODE` 宏 |
 | `check.h` | `BT_CHECK` / `BT_DCHECK` 断言 |
 | `callback.h` | `dao::base::Callback` / `CallbackRef` |
 | `result.h` | `dao::base::Result<T, E>` 与链式 `Then` |
 | `ref_counter.h` | 引用计数基类 + `RefCounter<T>` 智能指针 |
 | `hash_map.h` | `NodeHashMap` / `FlatHashMap` |
-| `logger.h/.cpp` | `Logger` 单例 + `LOG_*` 宏 |
 | `pimpl_wrapper.h` | `PimplWrapper<T>` |
 | `raw_ptr.h` | `RawPtr<T>` 非拥有裸指针包装 |
 | `scope_guard.h` | `ScopeGuard` 作用域守卫 |

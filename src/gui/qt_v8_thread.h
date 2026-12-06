@@ -2,7 +2,7 @@
 
 #include <QThread>
 
-#include "dao-base/raw_ptr.h"
+#include "dao/base/raw_ptr.h"
 #include "ref_counter.h"
 #include "task_runner.h"
 

@@ -1,4 +1,4 @@
-target("interface", function ()
+﻿target("interface", function ()
     set_kind("static")
     
     includes(path.join(os.projectdir(), "src/v8_embedded/rules.lua"))
@@ -23,7 +23,7 @@ target("interface", function ()
     )
 
     add_deps(
-        "dao-base",
+        "dao::base",
         "network",
         "v8_embedded",
         { public = true }

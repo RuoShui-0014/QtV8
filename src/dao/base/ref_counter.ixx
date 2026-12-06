@@ -5,7 +5,7 @@ module;
 #include <type_traits>
 #include <utility>
 
-export module dao.base:ref_counter;
+export module base:ref_counter;
 
 export namespace dao::base {
 

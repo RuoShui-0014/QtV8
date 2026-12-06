@@ -2,7 +2,7 @@ module;
 
 #include <utility>
 
-export module dao.base:pimpl_wrapper;
+export module base:pimpl_wrapper;
 
 export namespace dao::base {
 

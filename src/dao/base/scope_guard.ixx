@@ -1,4 +1,4 @@
-export module dao.base:scope_guard;
+export module base:scope_guard;
 
 import std;
 

@@ -1,4 +1,4 @@
-export module dao.base:waiter;
+export module base:waiter;
 
 import std;
 import :result;

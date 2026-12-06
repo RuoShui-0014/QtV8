@@ -6,8 +6,8 @@
 #include <atomic>
 #include <mutex>
 
-#include "dao-base/raw_ptr.h"
-#include "dao-base/ref_counter.h"
+#include "dao/base/raw_ptr.h"
+#include "dao/base/ref_counter.h"
 #include "run_loop/run_loop.h"
 #include "run_loop/task_runner.h"
 #include "v8_embedded/inspector_agent.h"

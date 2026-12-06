@@ -1,7 +1,7 @@
 #pragma once
 
-#include "dao-base/callback.h"
-#include "dao-base/config.h"
+#include "dao/base/callback.h"
+#include "dao/base/config.h"
 #include "uv.h"
 
 namespace uv {

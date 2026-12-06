@@ -6,10 +6,10 @@
 #include <memory>
 #include <mutex>
 
-#include "dao-base/callback.h"
-#include "dao-base/config.h"
-#include "dao-base/hash_map.h"
-#include "dao-base/ref_counter.h"
+#include "dao/base/callback.h"
+#include "dao/base/config.h"
+#include "dao/base/hash_map.h"
+#include "dao/base/ref_counter.h"
 #include "run_loop/pending_task.h"
 #include "run_loop/task_queue.h"
 #include "run_loop/task_queue_selector.h"

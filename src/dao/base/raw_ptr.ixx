@@ -1,8 +1,10 @@
-#pragma once
+module;
 
-#include "dao-base/check.h"
+#include "dao/base/check.h"
 
-namespace dao::base {
+export module base:raw_ptr;
+
+export namespace dao::base {
 
 template <typename T>
 class RawPtr {

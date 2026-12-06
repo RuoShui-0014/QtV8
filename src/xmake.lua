@@ -43,7 +43,7 @@ target("QtV8", function ()
     )
 
     add_deps(
-        "dao-base",
+        "dao::base",
         "interface",
         "run_loop",
         "v8_embedded"

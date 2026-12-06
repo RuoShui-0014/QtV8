@@ -1,4 +1,4 @@
-export module dao.base;
+export module base;
 
 export import :callback;
 export import :check;

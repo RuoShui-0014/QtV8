@@ -21,7 +21,7 @@ target("run_loop", function ()
     )
 
     add_deps(
-        "dao-base",
+        "dao::base",
         { public = true }
     )
     add_packages(
